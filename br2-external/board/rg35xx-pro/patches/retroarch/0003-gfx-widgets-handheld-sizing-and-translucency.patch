@@ -1,0 +1,33 @@
+--- a/gfx/gfx_widgets.h
++++ b/gfx/gfx_widgets.h
+@@ -33,7 +33,7 @@
+ #include "gfx_animation.h"
+ #include "gfx_display.h"
+ 
+-#define DEFAULT_BACKDROP               0.75f
++#define DEFAULT_BACKDROP               0.55f
+ 
+ #define MSG_QUEUE_PENDING_MAX          32
+ #define MSG_QUEUE_ONSCREEN_MAX         4
+--- a/gfx/gfx_widgets.c
++++ b/gfx/gfx_widgets.c
+@@ -42,8 +42,8 @@
+ #include "../tasks/task_content.h"
+ #include "../tasks/tasks_internal.h"
+ 
+-#define BASE_FONT_SIZE      32.0f
+-#define MSG_QUEUE_FONT_SIZE 20.0f
++#define BASE_FONT_SIZE      20.0f
++#define MSG_QUEUE_FONT_SIZE 25.0f
+ 
+ static dispgfx_widget_t dispwidget_st = {0}; /* uint64_t alignment */
+ 
+@@ -1405,7 +1405,7 @@
+ 
+    gfx_display_set_alpha(msg_queue_info, msg->alpha);
+    gfx_display_set_alpha(p_dispwidget->pure_white, msg->alpha);
+-   gfx_display_set_alpha(p_dispwidget->msg_queue_bg, msg->alpha);
++   gfx_display_set_alpha(p_dispwidget->msg_queue_bg, msg->alpha * 0.72f);
+ 
+    if (    !(msg->flags & DISPWIDG_FLAG_UNFOLDED)
+          || (msg->flags & DISPWIDG_FLAG_UNFOLDING))
