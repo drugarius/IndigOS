@@ -1,4 +1,4 @@
-# IndigOS (v1.0.5) - Anbernic RG35XX Pro
+# IndigOS (v1.0.5) - Anbernic RG35XX Pro (AI-Assisted Project)
 
 **IndigOS** is a minimal, fast-booting (~5 second) custom Linux OS built from scratch for the **Anbernic RG35XX Pro** (Allwinner H700, 1 GB LPDDR3 RAM, Mali-G31).
 
