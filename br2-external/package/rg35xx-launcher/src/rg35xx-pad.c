@@ -274,7 +274,7 @@ static void write_str_file(const char *path, const char *val)
 	}
 }
 
-static void trigger_sleep(int pwr_fd)
+static void trigger_sleep(int pwr_fd, int ufd, int32_t last_scaled[4])
 {
 	/* Temporarily restore SIGCHLD so system() waits for rmmod to finish before freeze */
 	signal(SIGCHLD, SIG_DFL);
@@ -287,8 +287,13 @@ static void trigger_sleep(int pwr_fd)
 	sync();
 	write_str_file("/sys/power/state", "freeze\n");
 
-	/* Resumed from sleep: restore LED and drain any wake bounce on power button */
+	/* Resumed from sleep: restore LED, re-zero analog sticks, and drain power bounce */
 	write_str_file("/sys/class/leds/green:power/brightness", "1\n");
+	for (size_t i = 0; i < 4; i++) {
+		last_scaled[i] = 0;
+		emit_event(ufd, EV_ABS, GAMEPAD_AXES[i], 0);
+	}
+	emit_event(ufd, EV_SYN, SYN_REPORT, 0);
 	if (pwr_fd >= 0) {
 		struct input_event ev;
 		while (read(pwr_fd, &ev, sizeof(ev)) > 0) {
@@ -321,7 +326,7 @@ static void trigger_clean_poweroff(void)
 static int32_t scale_axis(int raw, int center)
 {
 	int diff = raw - center;
-	const int deadzone = 350;
+	const int deadzone = 420;
 	if (diff > -deadzone && diff < deadzone)
 		return 0;
 
@@ -392,10 +397,18 @@ int main(void)
 	if (pwr_fd >= 0)
 		ioctl(pwr_fd, EVIOCGRAB, (void *)1);
 
-	/* Auto-calibrate resting center from first real ADC reading per axis */
+	/* Read real resting hardware stick centers via EVIOCGABS (clamped to sane resting band 1750..2350) */
 	int center[4] = { 2048, 2048, 2048, 2048 };
-	bool calibrated[4] = { false, false, false, false };
 	int32_t last_scaled[4] = { 0, 0, 0, 0 };
+	if (joy_fd >= 0) {
+		for (int i = 0; i < 4; i++) {
+			struct input_absinfo abs;
+			if (ioctl(joy_fd, EVIOCGABS(GAMEPAD_AXES[i]), &abs) == 0 &&
+			    abs.value >= 1750 && abs.value <= 2350) {
+				center[i] = abs.value;
+			}
+		}
+	}
 	int volume = read_int_file("/roms/config/volume", 26); /* 0..31 */
 	if (volume < 0) volume = 0;
 	if (volume > 31) volume = 31;
@@ -447,11 +460,33 @@ int main(void)
 	}
 
 	while (g_running) {
-		int timeout = (g_osd_pending || pwr_held) ? 50 : 200;
+		bool any_axis_active = (last_scaled[0] || last_scaled[1] || last_scaled[2] || last_scaled[3]);
+		int timeout = (g_osd_pending || pwr_held || any_axis_active) ? 50 : 200;
 		int r = poll(pfds, nfds, timeout);
 		if (g_osd_pending && now_ms() >= g_osd_send_at) {
 			g_osd_pending = false;
 			send_retroarch_osd(g_pending_osd);
+		}
+		/* Reconcile any non-zero virtual axis against real kernel absinfo so a stick can never stay stuck */
+		if (joy_fd >= 0 && any_axis_active) {
+			bool fixed = false;
+			for (int i = 0; i < 4; i++) {
+				if (last_scaled[i] == 0)
+					continue;
+				struct input_absinfo abs;
+				if (ioctl(joy_fd, EVIOCGABS(GAMEPAD_AXES[i]), &abs) == 0) {
+					int32_t real_scaled = scale_axis(abs.value, center[i]);
+					if (i == 1 || i == 3)
+						real_scaled = -real_scaled;
+					if (real_scaled == 0) {
+						last_scaled[i] = 0;
+						emit_event(ufd, EV_ABS, GAMEPAD_AXES[i], 0);
+						fixed = true;
+					}
+				}
+			}
+			if (fixed)
+				emit_event(ufd, EV_SYN, SYN_REPORT, 0);
 		}
 		if (menu_held && select_held && !panic_fired &&
 		    (now_ms() - combo_start_ms) >= 1500) {
@@ -503,12 +538,8 @@ int main(void)
 					else if (ev.code == ABS_RX) idx = 2;
 					else if (ev.code == ABS_RY) idx = 3;
 					if (idx >= 0) {
-						if (!calibrated[idx]) {
-							if (ev.value >= 1000 && ev.value <= 3100)
-								center[idx] = ev.value;
-							calibrated[idx] = true;
+						if (ev.value < 0 || ev.value > 4096)
 							continue;
-						}
 						int32_t scaled = scale_axis(ev.value, center[idx]);
 						if (idx == 1 || idx == 3)
 							scaled = -scaled;
@@ -577,7 +608,7 @@ int main(void)
 						    (now - pwr_press_ms) < 1500 &&
 						    now >= wake_cooldown_until) {
 							pwr_held = false;
-							trigger_sleep(pwr_fd);
+							trigger_sleep(pwr_fd, ufd, last_scaled);
 							wake_cooldown_until = now_ms() + 2000;
 							break;
 						}

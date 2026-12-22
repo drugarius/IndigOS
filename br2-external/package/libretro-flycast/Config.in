@@ -1,0 +1,4 @@
+config BR2_PACKAGE_LIBRETRO_FLYCAST
+	bool "libretro-flycast"
+	help
+	  Flycast Sega Dreamcast / NAOMI / Atomiswave libretro core (GLES3 Panfrost).

@@ -5,7 +5,7 @@ case "$1" in
   start)
     # Show friendly startup screen on the LCD while mounting ROMS and setting up zram
     if [ -w /dev/tty1 ]; then
-      printf '\033]P54B0082\033]PD8B5CF6\033[2J\033[H\n\n\n\n        \033[1;35m+------------------------------------+\033[0m\n        \033[1;35m|\033[0m                                    \033[1;35m|\033[0m\n        \033[1;35m|\033[0m       \033[1;37mIndigOS  (RG35XX Pro)\033[0m        \033[1;35m|\033[0m\n        \033[1;35m|\033[0m         \033[0;37mStarting up... :)\033[0m          \033[1;35m|\033[0m\n        \033[1;35m|\033[0m                                    \033[1;35m|\033[0m\n        \033[1;35m+------------------------------------+\033[0m\n' > /dev/tty1 2>/dev/null || true
+      printf '\033]P54B0082\033]PD8B5CF6\033[2J\033[H\n\n\n\n\n\n\n\n\n                     \033[1;35m+------------------------------------+\033[0m\n                     \033[1;35m|\033[0m                                    \033[1;35m|\033[0m\n                     \033[1;35m|\033[0m       \033[1;37mIndigOS  (RG35XX Pro)\033[0m        \033[1;35m|\033[0m\n                     \033[1;35m|\033[0m         \033[0;37mStarting up... :)\033[0m          \033[1;35m|\033[0m\n                     \033[1;35m|\033[0m                                    \033[1;35m|\033[0m\n                     \033[1;35m+------------------------------------+\033[0m\n' > /dev/tty1 2>/dev/null || true
     fi
 
     # Ensure /roms is mounted (prefer TF2 mmcblk1p3, fallback to TF1 mmcblk0p3)
@@ -19,7 +19,8 @@ case "$1" in
       done
     fi
 
-    mkdir -p /roms/GB /roms/GBC /roms/GBA /roms/NDS /roms/PS1 /roms/N64 /roms/PSP /roms/GameCube \
+    mkdir -p /roms/NES /roms/SNES /roms/Genesis /roms/PCE /roms/Dreamcast \
+             /roms/GB /roms/GBC /roms/GBA /roms/NDS /roms/PS1 /roms/N64 /roms/PSP /roms/GameCube \
              /roms/system /roms/saves /roms/states /roms/playlists /roms/config \
              /roms/drastic /roms/saves/drastic /roms/states/drastic
 
@@ -75,7 +76,7 @@ case "$1" in
     # Keep Wi-Fi OFF at boot (0 battery/RAM overhead; toggle ON anytime in launcher)
     ip link set wlan0 down 2>/dev/null || true
     if [ ! -f /roms/wifi.txt ]; then
-      printf '# Put your Wi-Fi name on line 1 and password on line 2 (remove the # if needed):\nYOUR_WIFI_NAME\nYOUR_WIFI_PASSWORD\n' > /roms/wifi.txt
+      printf '# Add one or more Wi-Fi networks as SSID + Password pairs (blank lines & # comments ignored):\nYOUR_WIFI_NAME\nYOUR_WIFI_PASSWORD\n' > /roms/wifi.txt
     fi
     # Restore saved volume level across reboots (0..31, default 26 = 84%)
     saved_vol=26
@@ -125,7 +126,7 @@ case "$1" in
     if [ -b /dev/zram0 ] && [ -w /sys/block/zram0/disksize ]; then
       echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
       echo 536870912 > /sys/block/zram0/disksize
-      mkswap /dev/zram0 >/dev/null 2>&1 && swapon -p 100 /dev/zram0 >/dev/null 2>&1 || true
+      mkswap /dev/zram0 >/dev/null 2>&1 && swapon /dev/zram0 >/dev/null 2>&1 || true
     fi
 
     # Unmute Allwinner H616 codec speaker/headphone controls

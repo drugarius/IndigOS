@@ -8,7 +8,7 @@ RETROARCH_VERSION = v1.22.2
 RETROARCH_SITE = $(call github,libretro,RetroArch,$(RETROARCH_VERSION))
 RETROARCH_LICENSE = GPL-3.0
 RETROARCH_LICENSE_FILES = COPYING
-RETROARCH_DEPENDENCIES = host-pkgconf mesa3d libdrm alsa-lib eudev zlib
+RETROARCH_DEPENDENCIES = host-pkgconf mesa3d libdrm alsa-lib eudev zlib mbedtls
 
 define RETROARCH_CONFIGURE_CMDS
 	(cd $(@D); \
@@ -42,9 +42,10 @@ define RETROARCH_CONFIGURE_CMDS
 			--disable-ffmpeg \
 			--disable-discord \
 			--enable-networking \
+			--enable-ssl \
 			--disable-cheevos \
-			--disable-update_cores \
-			--disable-online_updater \
+			--enable-update_cores \
+			--enable-online_updater \
 			--disable-libusb \
 			--disable-systemd \
 			--disable-dbus \

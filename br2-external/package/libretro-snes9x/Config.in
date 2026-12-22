@@ -1,0 +1,4 @@
+config BR2_PACKAGE_LIBRETRO_SNES9X
+	bool "libretro-snes9x"
+	help
+	  Snes9x Super Nintendo (SNES) libretro core.

@@ -1,0 +1,4 @@
+config BR2_PACKAGE_LIBRETRO_GENESIS_PLUS_GX
+	bool "libretro-genesis-plus-gx"
+	help
+	  Genesis Plus GX Sega Genesis / Mega Drive / Master System / Game Gear libretro core.

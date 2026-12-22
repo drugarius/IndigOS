@@ -1,6 +1,6 @@
 #!/bin/sh
 # On-demand Wi-Fi + SSH/SFTP manager for IndigOS (Anbernic RG35XX Pro)
-# Reads SSID (1st non-comment line) and Password (2nd non-comment line) from /roms/wifi.txt
+# Reads one or more SSID / Password pairs from /roms/wifi.txt (auto-connects to whichever is in range)
 
 WIFI_FILE="/roms/wifi.txt"
 WPA_CONF="/tmp/wpa_supplicant.conf"
@@ -26,39 +26,51 @@ case "$1" in
       exit 1
     fi
 
-    # Read first two non-empty, non-comment lines (strip Windows CR if present)
-    SSID=$(tr -d '\r' < "$WIFI_FILE" | grep -v '^[[:space:]]*#' | grep -v '^[[:space:]]*$' | sed -n '1p')
-    PASS=$(tr -d '\r' < "$WIFI_FILE" | grep -v '^[[:space:]]*#' | grep -v '^[[:space:]]*$' | sed -n '2p')
+    # Read SSID / Password pairs (ignore blank lines, # comments, and Windows CR)
+    TMP_LINES="/tmp/wifi_lines.tmp"
+    tr -d '\r' < "$WIFI_FILE" | grep -v '^[[:space:]]*#' | grep -v '^[[:space:]]*$' > "$TMP_LINES"
+    : > "$WPA_CONF"
+    chmod 600 "$WPA_CONF"
+    COUNT=0
+    CUR_SSID=""
+    while IFS= read -r line || [ -n "$line" ]; do
+      if [ -z "$CUR_SSID" ]; then
+        CUR_SSID="$line"
+      else
+        if [ "$CUR_SSID" != "YOUR_WIFI_NAME" ]; then
+          ESC_SSID=$(printf '%s' "$CUR_SSID" | sed 's/\\/\\\\/g; s/"/\\"/g')
+          ESC_PASS=$(printf '%s' "$line" | sed 's/\\/\\\\/g; s/"/\\"/g')
+          {
+            printf 'network={\n'
+            printf '    ssid="%s"\n' "$ESC_SSID"
+            printf '    psk="%s"\n' "$ESC_PASS"
+            printf '    key_mgmt=WPA-PSK SAE\n'
+            printf '    ieee80211w=1\n'
+            printf '}\n'
+          } >> "$WPA_CONF"
+          COUNT=$((COUNT + 1))
+        fi
+        CUR_SSID=""
+      fi
+    done < "$TMP_LINES"
+    rm -f "$TMP_LINES"
 
-    if [ -z "$SSID" ] || [ "$SSID" = "YOUR_WIFI_NAME" ]; then
+    if [ "$COUNT" -eq 0 ]; then
       echo "Please edit /roms/wifi.txt on your PC first:"
       echo "  Line 1: Your Wi-Fi Network Name (SSID)"
       echo "  Line 2: Your Wi-Fi Password"
+      echo "  (You can add more SSID/Password pairs underneath!)"
       exit 1
     fi
 
-    echo "Bringing up wlan0 and connecting to '$SSID'..."
+    echo "Bringing up wlan0 (scanning $COUNT saved network(s))..."
     killall wpa_supplicant udhcpc sshd 2>/dev/null || true
     ip link set wlan0 up
 
-    # Escape backslash and double-quote so special characters in SSID/password work safely
-    ESC_SSID=$(printf '%s' "$SSID" | sed 's/\\/\\\\/g; s/"/\\"/g')
-    ESC_PASS=$(printf '%s' "$PASS" | sed 's/\\/\\\\/g; s/"/\\"/g')
-
-    {
-      printf 'network={\n'
-      printf '    ssid="%s"\n' "$ESC_SSID"
-      printf '    psk="%s"\n' "$ESC_PASS"
-      printf '    key_mgmt=WPA-PSK SAE\n'
-      printf '    ieee80211w=1\n'
-      printf '}\n'
-    } > "$WPA_CONF"
-    chmod 600 "$WPA_CONF"
-
     wpa_supplicant -B -i wlan0 -c "$WPA_CONF" >/tmp/wifi.log 2>&1
-    sleep 2
+    sleep 3
     echo "Requesting IP address via DHCP..."
-    udhcpc -i wlan0 -n -q -t 10 >/tmp/dhcp.log 2>&1 || true
+    udhcpc -i wlan0 -n -q -t 12 >/tmp/dhcp.log 2>&1 || true
 
     IP=$(get_ip)
     if [ -z "$IP" ]; then
@@ -68,11 +80,23 @@ case "$1" in
       exit 1
     fi
 
-    # Generate SSH host keys once if missing and start OpenSSH (SSH + SFTP)
-    mkdir -p /var/empty /etc/ssh
+    # Persist SSH host keys on /roms/config/ssh/ across rootfs updates.
+    # Copy onto ext4 (/etc/ssh) with strict 0600 perms since FAT32 doesn't enforce Unix modes.
+    mkdir -p /var/empty /etc/ssh /roms/config/ssh
     if [ ! -f /etc/ssh/ssh_host_ed25519_key ]; then
-      echo "Generating SSH host keys (one-time)..."
-      ssh-keygen -A >/dev/null 2>&1
+      if [ -f /roms/config/ssh/ssh_host_ed25519_key ]; then
+        cp /roms/config/ssh/ssh_host_* /etc/ssh/ 2>/dev/null || true
+        chmod 600 /etc/ssh/ssh_host_*_key 2>/dev/null || true
+        chmod 644 /etc/ssh/ssh_host_*.pub 2>/dev/null || true
+      else
+        echo "Generating SSH host keys (one-time)..."
+        ssh-keygen -A >/dev/null 2>&1
+        cp /etc/ssh/ssh_host_* /roms/config/ssh/ 2>/dev/null || true
+        sync
+      fi
+    elif [ ! -f /roms/config/ssh/ssh_host_ed25519_key ]; then
+      cp /etc/ssh/ssh_host_* /roms/config/ssh/ 2>/dev/null || true
+      sync
     fi
     /usr/sbin/sshd
 
