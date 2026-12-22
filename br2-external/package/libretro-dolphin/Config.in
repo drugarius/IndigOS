@@ -1,0 +1,5 @@
+config BR2_PACKAGE_LIBRETRO_DOLPHIN
+	bool "libretro-dolphin (GameCube / Wii)"
+	depends on BR2_aarch64
+	help
+	  Libretro Dolphin core for Nintendo GameCube and Wii.

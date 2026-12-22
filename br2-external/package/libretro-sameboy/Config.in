@@ -1,0 +1,4 @@
+config BR2_PACKAGE_LIBRETRO_SAMEBOY
+	bool "libretro-sameboy"
+	help
+	  SameBoy Game Boy / Game Boy Color libretro core (high accuracy).

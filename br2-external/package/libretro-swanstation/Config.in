@@ -1,0 +1,5 @@
+config BR2_PACKAGE_LIBRETRO_SWANSTATION
+	bool "libretro-swanstation"
+	depends on BR2_PACKAGE_MESA3D
+	help
+	  SwanStation (DuckStation libretro fork) PlayStation 1 core.

@@ -1,0 +1,5 @@
+config BR2_PACKAGE_LIBRETRO_GPSP
+	bool "libretro-gpsp"
+	help
+	  gpSP Game Boy Advance libretro core with ARM64 dynamic recompiler
+	  for high-speed fast-forward on the Allwinner H700.

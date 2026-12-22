@@ -1,0 +1,13 @@
+display_name = "Nintendo - GameCube / Wii (Dolphin)"
+authors = "Dolphin Team"
+supported_extensions = "elf|dol|gcm|iso|tgc|wbfs|ciso|gcz|wad|rvz|m3u"
+corename = "dolphin-emu"
+categories = "Emulator"
+systemname = "Nintendo GameCube"
+systemid = "gamecube"
+license = "GPLv2+"
+permissions = ""
+display_version = "Git"
+supports_no_game = "false"
+firmware_count = 0
+notes = "Requires dolphin-emu/Sys folder in system directory."

@@ -1,0 +1,10 @@
+buildroot/
+output/
+dl/
+*.img
+*.img.gz
+*.sha256
+*.log
+*.log.old
+*.bak
+.DS_Store

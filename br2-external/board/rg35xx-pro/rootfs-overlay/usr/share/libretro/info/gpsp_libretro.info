@@ -1,0 +1,13 @@
+display_name = "Nintendo - Game Boy Advance (gpSP - Fast Forward)"
+corename = "gpSP"
+manufacturer = "Nintendo"
+categories = "Emulator"
+systemname = "Game Boy Advance"
+systemid = "game_boy_advance"
+supported_extensions = "gba|zip"
+savestate = "true"
+savestate_features = "serialized"
+firmware_count = 1
+firmware0_desc = "gba_bios.bin (Game Boy Advance BIOS - optional)"
+firmware0_path = "gba_bios.bin"
+firmware0_opt = "true"

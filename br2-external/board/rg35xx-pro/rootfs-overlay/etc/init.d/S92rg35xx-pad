@@ -1,0 +1,23 @@
+#!/bin/sh
+# Start unified RG35XX Pro dual-analog + button gamepad daemon (uinput)
+
+case "$1" in
+  start)
+    start-stop-daemon -S -b -m -p /var/run/rg35xx-pad.pid -x /usr/bin/rg35xx-pad
+    # Wait up to 2s for uinput virtual gamepad node before launcher starts
+    i=0
+    while [ "$i" -lt 20 ]; do
+      if grep -q "Anbernic RG35XX Pro Gamepad" /proc/bus/input/devices 2>/dev/null; then
+        usleep 100000 2>/dev/null || sleep 1
+        break
+      fi
+      usleep 100000 2>/dev/null || sleep 1
+      i=$((i + 1))
+    done
+    ;;
+  stop)
+    start-stop-daemon -K -q -p /var/run/rg35xx-pad.pid
+    rm -f /var/run/rg35xx-pad.pid
+    ;;
+esac
+exit 0

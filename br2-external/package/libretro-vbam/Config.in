@@ -1,0 +1,4 @@
+config BR2_PACKAGE_LIBRETRO_VBAM
+	bool "libretro-vbam"
+	help
+	  VBA-M Game Boy / Game Boy Color / Game Boy Advance libretro core.

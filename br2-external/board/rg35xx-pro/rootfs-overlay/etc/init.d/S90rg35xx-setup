@@ -1,0 +1,151 @@
+#!/bin/sh
+# Initialize ROM folders, 512MB LZ4 zram swap, ALSA audio, and boot log
+
+case "$1" in
+  start)
+    # Show friendly startup screen on the LCD while mounting ROMS and setting up zram
+    if [ -w /dev/tty1 ]; then
+      printf '\033]P54B0082\033]PD8B5CF6\033[2J\033[H\n\n\n\n        \033[1;35m+------------------------------------+\033[0m\n        \033[1;35m|\033[0m                                    \033[1;35m|\033[0m\n        \033[1;35m|\033[0m       \033[1;37mIndigOS  (RG35XX Pro)\033[0m        \033[1;35m|\033[0m\n        \033[1;35m|\033[0m         \033[0;37mStarting up... :)\033[0m          \033[1;35m|\033[0m\n        \033[1;35m|\033[0m                                    \033[1;35m|\033[0m\n        \033[1;35m+------------------------------------+\033[0m\n' > /dev/tty1 2>/dev/null || true
+    fi
+
+    # Ensure /roms is mounted (prefer TF2 mmcblk1p3, fallback to TF1 mmcblk0p3)
+    # Auto-repair dirty FAT32 first so a hard reset never locks /roms read-only
+    if ! mountpoint -q /roms; then
+      for dev in /dev/mmcblk1p3 /dev/mmcblk0p3; do
+        if [ -b "$dev" ]; then
+          fsck.fat -a "$dev" >/dev/null 2>&1 || true
+          mount -t vfat -o rw,umask=0000,flush "$dev" /roms >/dev/null 2>&1 && break || true
+        fi
+      done
+    fi
+
+    mkdir -p /roms/GB /roms/GBC /roms/GBA /roms/NDS /roms/PS1 /roms/N64 /roms/PSP /roms/GameCube \
+             /roms/system /roms/saves /roms/states /roms/playlists /roms/config \
+             /roms/drastic /roms/saves/drastic /roms/states/drastic
+
+    # Wire DraStic BIOS & save folders to /roms so saves survive OS updates
+    if [ -d /opt/drastic ]; then
+      ln -sfn /roms/saves/drastic /opt/drastic/backup
+      ln -sfn /roms/states/drastic /opt/drastic/savestates
+      [ -f /roms/system/bios7.bin ] && ln -sfn /roms/system/bios7.bin /opt/drastic/system/nds_bios_arm7.bin
+      [ -f /roms/system/bios9.bin ] && ln -sfn /roms/system/bios9.bin /opt/drastic/system/nds_bios_arm9.bin
+      [ -f /roms/system/firmware.bin ] && ln -sfn /roms/system/firmware.bin /opt/drastic/system/nds_firmware.bin
+    fi
+
+    # Seed persistent RetroArch config and Mali-G31 N64 speed presets on /roms/config/
+    if [ ! -f /roms/config/retroarch.cfg ] && [ -f /root/.config/retroarch/retroarch.cfg ]; then
+      cp /root/.config/retroarch/retroarch.cfg /roms/config/retroarch.cfg
+    fi
+    if [ ! -f "/roms/config/Mupen64Plus-Next/Mupen64Plus-Next.opt" ]; then
+      mkdir -p "/roms/config/Mupen64Plus-Next"
+      cp "/root/.config/retroarch/config/Mupen64Plus-Next/Mupen64Plus-Next.opt" "/roms/config/Mupen64Plus-Next/" 2>/dev/null || true
+    fi
+    if [ ! -f "/roms/config/ParaLLEl N64/ParaLLEl N64.opt" ]; then
+      mkdir -p "/roms/config/ParaLLEl N64"
+      cp "/root/.config/retroarch/config/ParaLLEl N64/ParaLLEl N64.opt" "/roms/config/ParaLLEl N64/" 2>/dev/null || true
+    fi
+    if [ ! -f "/roms/config/dolphin-emu/dolphin-emu.opt" ]; then
+      mkdir -p "/roms/config/dolphin-emu"
+      cp "/root/.config/retroarch/config/dolphin-emu/dolphin-emu.opt" "/roms/config/dolphin-emu/" 2>/dev/null || true
+    fi
+    if [ ! -f "/roms/config/PPSSPP/PPSSPP.opt" ]; then
+      mkdir -p "/roms/config/PPSSPP"
+      cp "/root/.config/retroarch/config/PPSSPP/PPSSPP.opt" "/roms/config/PPSSPP/" 2>/dev/null || true
+    fi
+    if [ ! -f "/roms/config/PCSX-ReARMed/PCSX-ReARMed.opt" ]; then
+      mkdir -p "/roms/config/PCSX-ReARMed"
+      cp "/root/.config/retroarch/config/PCSX-ReARMed/PCSX-ReARMed.opt" "/roms/config/PCSX-ReARMed/" 2>/dev/null || true
+    fi
+    if [ ! -d "/roms/system/dolphin-emu/Sys" ] && [ -d "/usr/share/dolphin-sys" ]; then
+      mkdir -p "/roms/system/dolphin-emu/Sys"
+      cp -r /usr/share/dolphin-sys/* "/roms/system/dolphin-emu/Sys/" 2>/dev/null || true
+    fi
+
+    # Rotate launcher.log on each boot so it never grows unbounded
+    if [ -f /roms/launcher.log ]; then
+      mv -f /roms/launcher.log /roms/launcher.log.old 2>/dev/null || true
+    fi
+    : > /roms/launcher.log 2>/dev/null || true
+
+    # Switch CPU governor from performance to schedutil (saves battery at idle, boosts to 1.5 GHz under load)
+    for gov in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+      [ -w "$gov" ] && echo schedutil > "$gov" 2>/dev/null || true
+    done
+
+    # Keep Wi-Fi OFF at boot (0 battery/RAM overhead; toggle ON anytime in launcher)
+    ip link set wlan0 down 2>/dev/null || true
+    if [ ! -f /roms/wifi.txt ]; then
+      printf '# Put your Wi-Fi name on line 1 and password on line 2 (remove the # if needed):\nYOUR_WIFI_NAME\nYOUR_WIFI_PASSWORD\n' > /roms/wifi.txt
+    fi
+    # Restore saved volume level across reboots (0..31, default 26 = 84%)
+    saved_vol=26
+    if [ -f /roms/config/volume ]; then
+      v=$(cat /roms/config/volume 2>/dev/null || true)
+      if [ -n "$v" ] && [ "$v" -ge 0 ] && [ "$v" -le 31 ] 2>/dev/null; then
+        saved_vol="$v"
+      fi
+    fi
+    echo $(( (saved_vol * 100 + 15) / 31 )) > /tmp/rg35xx-vol
+
+    # Restore saved PWM brightness level across reboots
+    if [ -w /sys/class/backlight/backlight/brightness ]; then
+      if [ -f /roms/config/brightness ]; then
+        saved_bri=$(cat /roms/config/brightness 2>/dev/null || true)
+        max_bri=$(cat /sys/class/backlight/backlight/max_brightness 2>/dev/null || echo 2499)
+        if [ -n "$saved_bri" ] && [ "$saved_bri" -ge 1 ] 2>/dev/null; then
+          [ "$saved_bri" -gt "$max_bri" ] && saved_bri="$max_bri"
+          echo "$saved_bri" > /sys/class/backlight/backlight/brightness 2>/dev/null || true
+        fi
+      fi
+      cur_bri=$(cat /sys/class/backlight/backlight/brightness 2>/dev/null || echo 1250)
+      max_bri=$(cat /sys/class/backlight/backlight/max_brightness 2>/dev/null || echo 2499)
+      echo $(( (cur_bri * 100 + max_bri / 2) / max_bri )) > /tmp/rg35xx-bright 2>/dev/null || true
+    fi
+
+    # Save kernel boot log and input/SDIO Wi-Fi IDs to /roms for easy debugging
+    dmesg > /roms/boot.log 2>&1 || true
+    {
+      for dev in /sys/bus/sdio/devices/*; do
+        [ -e "$dev" ] || continue
+        echo "=== $dev ==="
+        echo "vendor=$(cat "$dev/vendor" 2>/dev/null)"
+        echo "device=$(cat "$dev/device" 2>/dev/null)"
+        echo "modalias=$(cat "$dev/modalias" 2>/dev/null)"
+      done
+    } > /roms/wifi-chip.txt 2>&1 || true
+    {
+      for ev in /dev/input/event*; do
+        echo "=== $ev ==="
+        udevadm info -q property -n "$ev" 2>&1 || true
+      done
+    } > /roms/input.log 2>&1 || true
+    sync
+
+    # Enable 512 MB LZ4 zram swap to protect 1 GB RAM in N64/PSP
+    if [ -b /dev/zram0 ] && [ -w /sys/block/zram0/disksize ]; then
+      echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+      echo 536870912 > /sys/block/zram0/disksize
+      mkswap /dev/zram0 >/dev/null 2>&1 && swapon -p 100 /dev/zram0 >/dev/null 2>&1 || true
+    fi
+
+    # Unmute Allwinner H616 codec speaker/headphone controls
+    amixer cset name='DAC Playback Switch' on,on >/dev/null 2>&1 || true
+    amixer cset name='DAC Playback Volume' 60 >/dev/null 2>&1 || true
+    amixer cset name='Line Out Playback Volume' "$saved_vol" >/dev/null 2>&1 || true
+    amixer cset name='Line Out Playback Switch' on,on >/dev/null 2>&1 || true
+    amixer cset name='Left Mixer DAC Playback Switch' on >/dev/null 2>&1 || true
+    amixer cset name='Right Mixer DAC Playback Switch' on >/dev/null 2>&1 || true
+    amixer cset name='Line Out Source Playback Route' 0,0 >/dev/null 2>&1 || true
+    amixer cset name='Speaker Switch' on >/dev/null 2>&1 || true
+    amixer sset 'Line Out' unmute >/dev/null 2>&1 || true
+    amixer sset 'Speaker' on >/dev/null 2>&1 || true
+    amixer contents > /roms/audio.log 2>&1 || true
+    ;;
+  stop)
+    amixer cset name='Speaker Switch' off >/dev/null 2>&1 || true
+    amixer cset name='DAC Playback Switch' off,off >/dev/null 2>&1 || true
+    swapoff /dev/zram0 >/dev/null 2>&1 || true
+    sync
+    ;;
+esac
+exit 0

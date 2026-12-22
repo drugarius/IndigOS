@@ -1,0 +1,23 @@
+# /etc/inittab for IndigOS (Anbernic RG35XX Pro)
+::sysinit:/bin/mount -t proc proc /proc
+::sysinit:/bin/mount -o remount,rw /
+::sysinit:/bin/mkdir -p /dev/pts /dev/shm /roms /var/log
+::sysinit:/bin/mount -a
+::sysinit:/sbin/swapon -a
+null::sysinit:/bin/ln -sf /proc/self/fd /dev/fd
+null::sysinit:/bin/ln -sf /proc/self/fd/0 /dev/stdin
+null::sysinit:/bin/ln -sf /proc/self/fd/1 /dev/stdout
+null::sysinit:/bin/ln -sf /proc/self/fd/2 /dev/stderr
+::sysinit:/bin/hostname -F /etc/hostname
+::sysinit:/etc/init.d/rcS
+
+# Boot directly into our gamepad app launcher on the LCD (tty1)
+tty1::respawn:/bin/sh -c 'export HOME=/root; /usr/bin/rg35xx-launcher 2>>/roms/launcher.log'
+
+# Keep serial debug shell available on UART (ttyS0)
+ttyS0::respawn:/sbin/getty -L ttyS0 115200 vt100
+
+# Clean shutdown
+::shutdown:/etc/init.d/rcK
+::shutdown:/sbin/swapoff -a
+::shutdown:/bin/umount -a -r

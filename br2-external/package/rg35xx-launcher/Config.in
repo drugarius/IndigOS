@@ -1,0 +1,6 @@
+config BR2_PACKAGE_RG35XX_LAUNCHER
+	bool "rg35xx-launcher"
+	help
+	  Minimal gamepad-driven boot app launcher for the Anbernic RG35XX Pro.
+	  Lets you choose between RetroArch, DraStic (NDS), hardware tests,
+	  system info, reboot, and power off using the D-pad and buttons.

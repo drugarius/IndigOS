@@ -1,0 +1,4 @@
+pcsx_rearmed_bios = "auto"
+pcsx_rearmed_drc = "enabled"
+pcsx_rearmed_drc_thread = "disabled"
+pcsx_rearmed_gpu_thread_rendering = "disabled"

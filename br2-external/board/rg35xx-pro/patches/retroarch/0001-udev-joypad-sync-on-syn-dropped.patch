@@ -1,0 +1,63 @@
+--- a/input/drivers_joypad/udev_joypad.c
++++ b/input/drivers_joypad/udev_joypad.c
+@@ -493,6 +493,48 @@
+    return (poll(&fds, 1, 0) == 1) && (fds.revents & POLLIN);
+ }
+ 
++static void udev_joypad_sync_state(struct udev_joypad *pad)
++{
++   unsigned long keybit[NBITS(KEY_MAX)]   = {0};
++   unsigned long keystate[NBITS(KEY_MAX)] = {0};
++   unsigned long absbit[NBITS(ABS_MAX)]   = {0};
++   int code;
++
++   if (ioctl(pad->fd, EVIOCGBIT(EV_KEY, sizeof(keybit)), keybit) >= 0 &&
++       ioctl(pad->fd, EVIOCGKEY(sizeof(keystate)), keystate) >= 0)
++   {
++      pad->buttons = 0;
++      for (code = 0; code < KEY_MAX; code++)
++      {
++         if (test_bit(code, keybit) && test_bit(code, keystate))
++            BIT64_SET(pad->buttons, pad->button_bind[code]);
++      }
++   }
++
++   if (ioctl(pad->fd, EVIOCGBIT(EV_ABS, sizeof(absbit)), absbit) >= 0)
++   {
++      for (code = 0; code < ABS_MISC; code++)
++      {
++         struct input_absinfo abs;
++         if (!test_bit(code, absbit))
++            continue;
++         if (ioctl(pad->fd, EVIOCGABS(code), &abs) < 0)
++            continue;
++         if (code >= ABS_HAT0X && code <= ABS_HAT3Y)
++         {
++            int hat = code - ABS_HAT0X;
++            pad->hats[hat >> 1][hat & 1] = abs.value;
++         }
++         else
++         {
++            unsigned axis = pad->axes_bind[code];
++            if (axis < NUM_AXES)
++               pad->axes[axis] = udev_compute_axis(&pad->absinfo[axis], abs.value);
++         }
++      }
++   }
++}
++
+ static void udev_joypad_poll(void)
+ {
+    unsigned p;
+@@ -548,6 +590,11 @@
+ 
+             switch (type)
+             {
++               case EV_SYN:
++                  if (code == SYN_DROPPED)
++                     udev_joypad_sync_state(pad);
++                  break;
++
+                case EV_KEY:
+                   if (code > 0 && code < KEY_MAX)
+                   {

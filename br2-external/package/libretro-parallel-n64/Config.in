@@ -1,0 +1,5 @@
+config BR2_PACKAGE_LIBRETRO_PARALLEL_N64
+	bool "libretro-parallel-n64"
+	depends on BR2_PACKAGE_MESA3D
+	help
+	  ParaLLEl N64 libretro core (ARM64 dynarec + GLES for Allwinner H700).

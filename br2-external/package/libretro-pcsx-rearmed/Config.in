@@ -1,0 +1,5 @@
+config BR2_PACKAGE_LIBRETRO_PCSX_REARMED
+	bool "libretro-pcsx-rearmed"
+	select BR2_PACKAGE_ZLIB
+	help
+	  PCSX-ReARMed PlayStation 1 libretro core with ARM64 dynamic recompiler.

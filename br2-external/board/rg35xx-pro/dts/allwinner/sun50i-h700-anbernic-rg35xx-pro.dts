@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * Mainline Linux Device Tree for Anbernic RG35XX Pro (Allwinner H700)
+ * Inherits the RG35XX Plus base (display, D-pad, face/shoulder buttons,
+ * AXP717 PMIC, audio, SD slots) and adds the dual analog sticks + L3/R3
+ * using mainline adc-joystick + io-channel-mux + gpio-mux drivers.
+ */
+
+#include "sun50i-h700-anbernic-rg35xx-plus.dts"
+
+/ {
+	model = "Anbernic RG35XX Pro";
+	compatible = "anbernic,rg35xx-pro", "allwinner,sun50i-h700";
+
+	aliases {
+		mmc0 = &mmc0;
+		mmc1 = &mmc2;
+	};
+
+	reg_always_3v3: regulator-always-3v3 {
+		compatible = "regulator-fixed";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-name = "always-3v3";
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	reg_vcc3v3_mmc2: regulator-vcc3v3-mmc2 {
+		compatible = "regulator-fixed";
+		enable-active-high;
+		gpio = <&pio 4 4 GPIO_ACTIVE_HIGH>; /* PE4 */
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-name = "vcc3v3-mmc2";
+		regulator-always-on;
+	};
+
+	adc-joystick {
+		compatible = "adc-joystick";
+		io-channels = <&adc_mux 0>,
+			      <&adc_mux 1>,
+			      <&adc_mux 2>,
+			      <&adc_mux 3>;
+		pinctrl-0 = <&joy_mux_pin>;
+		pinctrl-names = "default";
+		poll-interval = <16>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		axis@0 {
+			reg = <0>;
+			abs-flat = <32>;
+			abs-fuzz = <32>;
+			abs-range = <4096 0>;
+			linux,code = <ABS_X>;
+		};
+
+		axis@1 {
+			reg = <1>;
+			abs-flat = <32>;
+			abs-fuzz = <32>;
+			abs-range = <0 4096>;
+			linux,code = <ABS_Y>;
+		};
+
+		axis@2 {
+			reg = <2>;
+			abs-flat = <32>;
+			abs-fuzz = <32>;
+			abs-range = <4096 0>;
+			linux,code = <ABS_RX>;
+		};
+
+		axis@3 {
+			reg = <3>;
+			abs-flat = <32>;
+			abs-fuzz = <32>;
+			abs-range = <0 4096>;
+			linux,code = <ABS_RY>;
+		};
+	};
+
+	adc_mux: adc-mux {
+		compatible = "io-channel-mux";
+		channels = "left_x", "left_y", "right_x", "right_y";
+		#io-channel-cells = <1>;
+		io-channels = <&gpadc 0>;
+		io-channel-names = "parent";
+		mux-controls = <&gpio_mux>;
+		settle-time-us = <100>;
+	};
+
+	gpio_mux: mux-controller {
+		compatible = "gpio-mux";
+		mux-gpios = <&pio 8 1 GPIO_ACTIVE_LOW>,
+			    <&pio 8 2 GPIO_ACTIVE_LOW>;
+		#mux-control-cells = <0>;
+	};
+};
+
+&gpadc {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "okay";
+
+	channel@0 {
+		reg = <0>;
+	};
+};
+
+&gpio_keys_gamepad {
+	button-thumbl {
+		label = "GPIO Thumb Left";
+		gpios = <&pio 4 8 GPIO_ACTIVE_LOW>; /* PE8 */
+		linux,input-type = <EV_KEY>;
+		linux,code = <BTN_THUMBL>;
+	};
+
+	button-thumbr {
+		label = "GPIO Thumb Right";
+		gpios = <&pio 4 9 GPIO_ACTIVE_LOW>; /* PE9 */
+		linux,input-type = <EV_KEY>;
+		linux,code = <BTN_THUMBR>;
+	};
+};
+
+&pio {
+	vcc-pa-supply = <&reg_always_3v3>;
+	vcc-pc-supply = <&reg_always_3v3>;
+	vcc-pd-supply = <&reg_always_3v3>;
+	vcc-pe-supply = <&reg_always_3v3>;
+	vcc-pf-supply = <&reg_always_3v3>;
+	vcc-pg-supply = <&reg_aldo4>;
+	vcc-ph-supply = <&reg_always_3v3>;
+	vcc-pi-supply = <&reg_always_3v3>;
+
+	joy_mux_pin: joy-mux-pin {
+		pins = "PI0";
+		function = "gpio_out";
+	};
+
+	lcd_backlight_pin: pwm0-pin {
+		pins = "PD28";
+		function = "pwm0";
+	};
+};
+
+/* Re-enable PMIC I2C (axp717) for live battery %, while keeping always-3v3 safe supplies */
+&r_i2c {
+	status = "okay";
+};
+
+&codec {
+	allwinner,pa-supply = <&reg_cldo1>;
+};
+
+/* Keep 1.8V avcc always on so Linux regulator cleanup never blanks LCD/ADC */
+&reg_aldo4 {
+	regulator-always-on;
+};
+
+/* CRITICAL for LPDDR3 RG35XX Pro: keep vdd-dram at 1.2V (mainline defaults to 1.1V LPDDR4!) */
+&reg_dcdc3 {
+	regulator-min-microvolt = <1200000>;
+	regulator-max-microvolt = <1200000>;
+};
+
+/* Conservative 4-bit 25 MHz SDMMC timing for TF1 (fast & stable with always-3v3!) */
+&mmc0 {
+	vmmc-supply = <&reg_always_3v3>;
+	/delete-property/ cd-gpios;
+	broken-cd;
+	bus-width = <4>;
+	max-frequency = <25000000>;
+	no-1-8-v;
+};
+
+&mmc2 {
+	bus-width = <4>;
+	cd-gpios = <&pio 4 22 GPIO_ACTIVE_LOW>; /* PE22 */
+	disable-wp;
+	no-1-8-v;
+	max-frequency = <25000000>;
+	vmmc-supply = <&reg_vcc3v3_mmc2>;
+	vqmmc-supply = <&reg_always_3v3>;
+	status = "okay";
+};
+
+/* Poll gamepad GPIOs at 100 Hz so edge-IRQ bounce can never stick a button */
+&gpio_keys_gamepad {
+	compatible = "gpio-keys-polled";
+	label = "gpio-keys-gamepad";
+	poll-interval = <10>;
+};
+
+/* Switch backlight from binary GPIO on/off to hardware PWM dimming on PD28 */
+&backlight {
+	compatible = "pwm-backlight";
+	/delete-property/ gpios;
+	/delete-property/ default-on;
+	pwms = <&pwm 0 40000 0>;
+	pinctrl-0 = <&lcd_backlight_pin>;
+	pinctrl-names = "default";
+};
+
+&pwm {
+	status = "okay";
+};

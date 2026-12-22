@@ -1,0 +1,5 @@
+config BR2_PACKAGE_LIBRETRO_MGBA
+	bool "libretro-mgba"
+	help
+	  mGBA Game Boy Advance libretro core (high accuracy and ROM hack
+	  compatibility).

@@ -1,0 +1,4 @@
+# Ensure unified RG35XX Pro virtual gamepad (buttons + dual analog sticks) is RetroArch/SDL2 Port 1
+SUBSYSTEM=="input", ATTRS{name}=="adc-joystick", ENV{ID_INPUT_JOYSTICK}=""
+SUBSYSTEM=="input", ATTRS{name}=="gpio-keys-gamepad", ENV{ID_INPUT_JOYSTICK}=""
+SUBSYSTEM=="input", ATTRS{name}=="Anbernic RG35XX Pro Gamepad", ENV{ID_INPUT}="1", ENV{ID_INPUT_JOYSTICK}="1", MODE="0666"
