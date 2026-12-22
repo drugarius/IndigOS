@@ -17,7 +17,7 @@
  
 -#define BASE_FONT_SIZE      32.0f
 -#define MSG_QUEUE_FONT_SIZE 20.0f
-+#define BASE_FONT_SIZE      20.0f
++#define BASE_FONT_SIZE      25.0f
 +#define MSG_QUEUE_FONT_SIZE 25.0f
  
  static dispgfx_widget_t dispwidget_st = {0}; /* uint64_t alignment */
