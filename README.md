@@ -6,6 +6,18 @@ Boots straight into a lightweight custom framebuffer launcher with clean RetroAr
 
 ---
 
+## Screenshots
+
+| Main Launcher (`#4B0082` Indigo) | Loading Screen |
+| :---: | :---: |
+| ![IndigOS Main Launcher](screenshots/01-indigos-launcher.png) | ![IndigOS Loading Screen](screenshots/02-loading-smiley.png) |
+
+| System Info (~60 MB RAM Used) | Live Button & Stick Tester |
+| :---: | :---: |
+| ![IndigOS System Info](screenshots/03-sysinfo.png) | ![IndigOS Input Tester](screenshots/04-tester.png) |
+
+---
+
 ## Core Stack
 - **Bootloader:** Mainline U-Boot 2026.01 + ARM Trusted Firmware v2.12.0 (LPDDR3 1.2V tuned, TF1 & TF2 support)
 - **Kernel:** Mainline Linux 7.3.5 + open-source H700 patches
