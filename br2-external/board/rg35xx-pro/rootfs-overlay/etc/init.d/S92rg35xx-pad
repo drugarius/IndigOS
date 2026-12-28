@@ -8,7 +8,8 @@ case "$1" in
     i=0
     while [ "$i" -lt 20 ]; do
       if grep -q "Anbernic RG35XX Pro Gamepad" /proc/bus/input/devices 2>/dev/null; then
-        usleep 100000 2>/dev/null || sleep 1
+        udevadm trigger --subsystem-match=input --action=add >/dev/null 2>&1 || true
+        udevadm settle --timeout=3 >/dev/null 2>&1 || true
         break
       fi
       usleep 100000 2>/dev/null || sleep 1
