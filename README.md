@@ -18,10 +18,6 @@
 
 Welcome to **IndigOS v2.0** — a minimal, AI-assisted custom Linux OS made for the Anbernic RG35XX PRO. It boots in about 5 seconds straight into a clean graphical launcher and RetroArch, with no heavy frontends, no bloat, and no endless setup menus. Flash it, add your games, and play.
 
-> [!IMPORTANT]
-> **Psst... hidden Easter eggs!** 👀  
-> There are **5 original secret games** tucked away inside IndigOS v2.0. No spoilers or screenshots here — open `Browse Games -> IndigOS Games` to read the riddles and start the scavenger hunt. Stuck on one? Clicking a locked riddle lets you ask for an easier hint.
-
 ---
 
 ## Screenshots
@@ -62,6 +58,10 @@ A full visual redesign and quality-of-life upgrade, still packed into a **129 MB
 - **Custom boot splashes + hardware X/Y button fix**
   - Choose from 5 built-in boot splashes with a live loading bar, or add your own photo as `boot.jpg`.
   - Combined Reboot and Power Off into one clean Power pop-up, and fixed the swapped X and Y buttons across the whole OS (Launcher, Button Tester, RetroArch `MENU + X`, and DraStic).
+
+> [!IMPORTANT]
+> **Psst... hidden Easter eggs!** 👀  
+> There are **5 original secret games** tucked away inside IndigOS v2.0. No spoilers or screenshots here — open `Browse Games -> IndigOS Games` to read the riddles and start the scavenger hunt. Stuck on one? Clicking a locked riddle lets you ask for an easier hint.
 
 ---
 
