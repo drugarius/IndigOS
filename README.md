@@ -104,7 +104,7 @@ A full visual redesign and quality-of-life upgrade, still packed into a **129 MB
 ## Quick Start Setup
 
 1. **Download & Flash** — Grab `indigos-rg35xx-pro-v2.0.img.gz` from [Releases](../../releases) and flash it to a microSD card (TF1) with BalenaEtcher, Raspberry Pi Imager, or Rufus.
-2. **Expand `ROMS`** — To keep the download small (129 MB), partition 3 (`ROMS`, FAT32) starts at 64 MB. Expand it with GParted (Linux), DiskGenius / MiniTool (Windows), or Disk Utility. Using a second FAT32 SD card in TF2? IndigOS picks it up automatically.
+2. **Expand `ROMS`** — To keep the download small (129 MB), partition 3 (`ROMS`, FAT32) starts at 64 MB. Expand it with your favorite partitioning tool — any of them will do the job (like GParted or Disks on Linux, DiskGenius or MiniTool on Windows, or Disk Utility on Mac). Using a second FAT32 SD card in TF2? IndigOS picks it up automatically.
 3. **Boot Once & Add Games** — Power on once so IndigOS creates all your folders (`/GBA`, `/PS1`, `/SNES`, `/system`, `/saves`, `/backups`, etc.), then copy your legally owned ROMs and any needed BIOS files into `/system` (exact lowercase names like `syscard3.pce`, `scph5501.bin`, `gba_bios.bin`).
 
 > [!TIP]
