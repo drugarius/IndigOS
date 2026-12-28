@@ -8,13 +8,17 @@ Boots through a customizable 640x480 graphical boot splash with a live progress 
 
 ## Screenshots (Captured Directly from RG35XX Pro 640x480 Hardware)
 
-| Main Launcher (`#4B0082` Indigo + Live RAM) | Settings & Live Themes (`Amber Gold`) |
+| Boot Splash + Live Progress Bar (`Retro Pixel`) | Main Launcher (`#4B0082` Indigo + Live RAM) |
 | :---: | :---: |
-| ![IndigOS Main Launcher](screenshots/01-indigos-launcher.png) | ![IndigOS Settings & Themes](screenshots/05-settings-themes.png) |
+| ![IndigOS Boot Splash](screenshots/07-boot-splash.png) | ![IndigOS Main Launcher](screenshots/01-indigos-launcher.png) |
 
-| Scrollable Installed Cores (`Ocean Blue`) | Loading Screen |
+| Built-In Game Browser & Favorites | v1.2 Settings, CPU Profiles & Tools |
 | :---: | :---: |
-| ![IndigOS Installed Cores](screenshots/06-installed-cores.png) | ![IndigOS Loading Screen](screenshots/02-loading-smiley.png) |
+| ![IndigOS Game Browser](screenshots/09-browse-games.png) | ![IndigOS Settings v1.2](screenshots/08-settings-v12.png) |
+
+| Customizable Date & Time (RTC + Optional Wi-Fi Sync) | Scrollable Installed Cores (`Ocean Blue`) |
+| :---: | :---: |
+| ![IndigOS Custom RTC](screenshots/10-custom-rtc.png) | ![IndigOS Installed Cores](screenshots/06-installed-cores.png) |
 
 ---
 
