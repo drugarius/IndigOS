@@ -19,7 +19,7 @@
 | :---: | :---: |
 | ![IndigOS Game Browser](screenshots/09-browse-games.png) | ![IndigOS Settings v1.2](screenshots/08-settings-v12.png) |
 
-| Custom Date & Time (RTC + Optional Wi-Fi Sync) | Scrollable Installed Cores (`Ocean Blue`) |
+| Custom Date & Time (RTC + Optional Wi-Fi Sync) | Scrollable Installed Cores (`Indigo`) |
 | :---: | :---: |
 | ![IndigOS Custom RTC](screenshots/10-custom-rtc.png) | ![IndigOS Installed Cores](screenshots/06-installed-cores.png) |
 
