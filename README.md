@@ -1,4 +1,4 @@
-# IndigOS (v1.2) — Anbernic RG35XX Pro *(AI-Assisted Project)*
+# IndigOS (v1.2) — Anbernic RG35XX PRO
 
 **Fast, clean, and built from scratch for retro gaming.**
 
