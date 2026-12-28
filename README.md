@@ -1,113 +1,111 @@
-# IndigOS (v1.2) — Anbernic RG35XX PRO
+# 🎮 IndigOS v2.0 — Anbernic RG35XX PRO
 
-**Fast, clean, and built from scratch for retro gaming.**
+### Fast, clean, and built from scratch to just *play games*. ✨
 
-**IndigOS** is a lightweight (~5-second boot!) custom Linux OS made for the **Anbernic RG35XX Pro** (Allwinner H700, 1 GB LPDDR3 RAM). It starts with a custom boot splash and live loading bar, then drops you straight into a snappy menu with a built-in Game Browser, Favorites, Per-Game Core Picker, Quick Resume, and clean RetroArch — with **18 pre-tuned emulators**, zero bloat, and zero background Wi-Fi battery drain.
+Welcome to **IndigOS v2.0**! This is a lightweight, AI-assisted custom OS built from scratch for the **Anbernic RG35XX PRO** that boots in ~5 seconds straight into a sleek, crisp launcher and RetroArch — no heavy menus, no clutter, and no endless setup screens.
 
-> **New to flashing custom OSes?** Everything you need is right below in plain English.  
-> **Linux tinkerer or developer?** Check out **[TECHNICAL.md](TECHNICAL.md)** for the full kernel, Buildroot, GPU, and patch breakdown!
+Just flash it, drop in your games, and press play. 🕹️
+
+> 👋 **Just here to play games?** Everything you need is right below in plain English.  
+> 🛠️ **Curious about the Linux / kernel / Buildroot side?** Check out **[TECHNICAL.md](TECHNICAL.md)** for the full under-the-hood nerd stuff!
 
 ---
 
-## Screenshots *(Captured Live from RG35XX Pro 640×480 Hardware)*
+## 🎉 What's Big in v2.0
 
-| Boot Splash & Live Loading Bar (`Retro Pixel`) | Main Launcher (`Indigo` + Live RAM) |
+IndigOS v2.0 is a **ground-up visual and quality-of-life overhaul**:
+
+- 🎨 **Brand-New Graphical UI Everywhere:** Every single screen — Home, Game Browser, Settings, System Info, Clock, Backups, Controls Guide, and Power pop-up — now runs in a crisp, modern graphical layout with smooth fonts and glowing accents.
+- 🌈 **6 Themes That Sync Launcher *and* RetroArch:** Pick from **Indigo** (default), **Crimson**, **Emerald**, **Amber Gold**, **Ocean Blue**, or **Monochrome** in Settings. Your color choice automatically themes **both** IndigOS and a matching pitch-black neon look inside RetroArch!
+- 🔤 **Live Text Size & Clock Format:** Switch between **Compact**, **Standard**, and **Large** text on the fly, and toggle **12-hour (AM/PM)** or **24-hour** time right from Date & Time.
+- 🔊 **Live Volume & Brightness Pop-Ups:** Adjusting volume or screen brightness now pops up a sleek theme-matched slider bar on any screen.
+- 🏷️ **Color-Coded Game Browser + 🎲 "Surprise Me!":** Systems now have clean color-coded console tags, Favorites (`Y`), and a Per-Game Core Picker (`X`). Can't decide what to play? Hit **Surprise Me!** (or press `SELECT` inside any console folder) and let IndigOS roll a random game for you!
+- ⚡ **Pick-Up-and-Play Quick Resume:** Flip through your **last 5 games** right from Home, or turn on **Boot to Last Game** + **Auto Save & Load State** in Settings so powering on drops you straight back into your game *(hold `B` on boot to skip to Home anytime)*.
+- 🖼️ **5 Built-In Boot Splashes + Your Own Photo:** Choose from 5 built-in startup screens with a live loading bar, or drop your own photo in as `boot.jpg`!
+- 🔧 **Hardware X/Y Button Fix & Clean Power Menu:** Fixed the swapped X and Y buttons across the whole OS, moved Reboot & Power Off into a neat pop-up bubble, and added a handy first-boot Welcome card.
+
+> 🕵️ **Psst... Hidden Easter Eggs!**  
+> There are **5 original secret games** hidden inside IndigOS v2.0! We're not spoiling them with screenshots — if you're up for a mini scavenger hunt, head to **`Browse Games → IndigOS Games`** to read the riddles and start tracking them down. *(No pressure if you're stuck — tapping a locked riddle can give you an easier clue!)* 👀
+
+---
+
+## 📸 Screenshots *(Captured Live on an RG35XX Pro)*
+
+| Boot Splash & Loading Bar | IndigOS v2.0 Home Launcher |
 | :---: | :---: |
-| ![IndigOS Boot Splash](screenshots/07-boot-splash.png) | ![IndigOS Main Launcher](screenshots/01-indigos-launcher.png) |
+| ![IndigOS Boot Splash](screenshots/01-v2-boot-splash.png) | ![IndigOS v2.0 Home Launcher](screenshots/02-v2-home.png) |
 
-| Built-In Game Browser & Favorites | Settings, CPU Profiles & Tools (v1.2) |
+| Browse Games & Color Console Tags | Settings, Themes & Quick-Resume |
 | :---: | :---: |
-| ![IndigOS Game Browser](screenshots/09-browse-games.png) | ![IndigOS Settings v1.2](screenshots/08-settings-v12.png) |
+| ![IndigOS Game Browser](screenshots/03-v2-browse.png) | ![IndigOS Settings](screenshots/04-v2-settings.png) |
 
-| Custom Date & Time (RTC + Optional Wi-Fi Sync) | Scrollable Installed Cores (`Indigo`) |
+| First-Boot Welcome Card | Built-In Controls & Hotkeys Guide |
 | :---: | :---: |
-| ![IndigOS Custom RTC](screenshots/10-custom-rtc.png) | ![IndigOS Installed Cores](screenshots/06-installed-cores.png) |
+| ![IndigOS Welcome Card](screenshots/05-v2-welcome.png) | ![IndigOS Controls Guide](screenshots/06-v2-guide.png) |
 
 ---
 
-## What's New in v1.2
+## 🕹️ Ready-to-Play Systems *(18 Emulators Built In)*
 
-- **5 Built-In Boot Splashes + Your Own Photo + Live Loading Bar:** Watch your handheld boot cleanly from `15%` to `100%` with a color-matched progress bar. Pick from **5 built-in splashes** (**Retro Pixel** default, **Minimal Glow**, **Dystopian Neon**, **Retro Console**, **Cosmic Prism**), preview them fullscreen in Settings, or drop your own photo as **`/roms/config/boot.jpg`** (or `boot.png`)!
-- **Built-In Game Browser, Favorites & Per-Game Core Picker:** Jump straight into your games without hunting through folders! Press **`A`** to play, **`X`** to pick which emulator core a specific game uses (saved automatically), **`Y`** to favorite (`*`), and **`L1 / R1`** to skip pages fast.
-- **Quick-Resume Switcher (Last 5 Games):** Press **Left / Right** right on the main menu's **Resume** row to flip through your last 5 played games and dive right back in.
-- **CPU Power Profiles:** Switch live in Settings between **Battery Saver** (1.00 GHz max for extra-long 2D battery life), **Balanced** (default auto-scaling), and **Performance** (unlocks full 1.51 GHz Turbo for tougher 3D games & fast-forward).
-- **One-Click Save & Config Backups:** Back up all your saves, save states, favorites, and settings into a single compressed file in `/roms/backups/` anytime — peace of mind before upgrading or swapping SD cards!
-- **Customizable Clock (RTC) + Optional Wi-Fi Sync:** Set any date/time right on the device (great for accurate saves *or* Pokémon/Animal Crossing time-travel!). Turning Wi-Fi on will **never** overwrite your custom date — press **`X`** anytime you want to snap back to real internet time.
-- **Built-In Controls & Custom Splash Guide:** Forget a button combo? Open the 2-page cheat sheet right inside **Settings, Themes & System**.
-- **Cleaner UI & Reliability Polish:** Crisp, easier-to-read RetroArch notifications and top-right Live RAM badge, a cold-boot fix so controls always respond right away in RetroArch, and still just **`129 MB`** to download!
+IndigOS ships pre-tuned for your RG35XX Pro out of the box:
 
----
-
-## What's Under the Hood *(Core Stack)*
-
-- **Bootloader & Kernel:** Mainline U-Boot 2026.01 + Mainline Linux 7.3.5 tuned for the Allwinner H700 (4× Cortex-A53 up to 1.51 GHz, open-source Mesa Panfrost graphics, smooth screen dimming, live battery %, sleep/wake, on-demand Wi-Fi, 512 MB compressed zram memory boost, and automatic SD card error checking).
-- **Minimal Linux System:** Buildroot 2026.02.3 LTS — lean, fast, and clean, leaving over 100 MB free on the OS partition.
-- **Custom IndigOS Apps:** Lightweight C launcher (`rg35xx-launcher`), graphical boot splash renderer (`rg35xx-splash`), and unified button/analog-stick/volume/brightness/sleep daemon (`rg35xx-pad`).
-- **Emulation Frontend:** RetroArch v1.22.2 (Ozone UI) with custom handheld fixes for smooth fast-forward, reliable controls, crisp 640×480 popups, and an optional HTTPS Online Core Downloader.
-
-*(For the full technical breakdown — kernel patches, GPU/GBM fixes, OPP speed steps, and Buildroot details — see **[TECHNICAL.md](TECHNICAL.md)**.)*
-
----
-
-## Included Systems & Emulators *(18 Built-In + Optional DraStic)*
-
-- **NES / Famicom:** FCEUmm
-- **SNES / Super Famicom:** Snes9x
-- **Sega Genesis / Master System / Game Gear / Sega CD:** Genesis Plus GX
-- **PC Engine / TurboGrafx-16 / CD:** Beetle PCE FAST *(Cartridge games work out of the box; CD games need lowercase `syscard3.pce` in `/roms/system/`)*
-- **Game Boy / Game Boy Color:** Gambatte, SameBoy
 - **Game Boy Advance:** gpSP *(fast-forward ready)*, mGBA, VBA-M
-- **PlayStation 1:** SwanStation *(sharp 3D)*, PCSX-ReARMed *(fast & light)*
+- **Game Boy / Game Boy Color:** Gambatte, SameBoy
+- **PlayStation 1:** SwanStation, PCSX-ReARMed
 - **Nintendo 64:** ParaLLEl N64, Mupen64Plus-Next
-- **Nintendo DS:** melonDS, DeSmuME *(+ built-in menu slot if you supply your own `aarch64` standalone DraStic)*
-- **Sega Dreamcast:** Flycast
-- **PlayStation Portable (PSP):** PPSSPP *(with cutscene support & tuned presets)*
-- **GameCube *(Experimental)*:** Dolphin *(best for light/2D titles — heavy 3D games push past the H700's hardware limits)*
+- **Nintendo DS:** melonDS, DeSmuME *(plus a built-in menu slot if you add your own `aarch64` DraStic)*
+- **NES & SNES:** FCEUmm, Snes9x
+- **Sega Genesis / Master System / Game Gear / Sega CD:** Genesis Plus GX
+- **PC Engine / TurboGrafx-16 / CD:** Beetle PCE FAST *(CD games need lowercase `syscard3.pce` in `/roms/system/`)*
+- **Dreamcast & PSP:** Flycast, PPSSPP
+- **GameCube *(Experimental)*:** Dolphin *(best for lighter/2D games — heavy 3D titles push past this handheld's hardware)*
 
-> **Tip on the Online Core Downloader:** All 18 built-in cores are locked so RetroArch's updater won't overwrite our custom-tuned builds. Feel free to download extra 2D/classic cores (Atari, Arcade, WonderSwan, Neo Geo Pocket, etc.), but avoid untested 3D cores from the downloader as they can be unstable on this chip.
+> 💡 **Want even more classic systems?** Turn Wi-Fi on and grab extra 2D cores (Atari, Arcade, WonderSwan, Neo Geo Pocket, etc.) inside RetroArch's **Online Updater → Core Downloader**. Our 18 built-in cores are locked so updates won't mess up your presets — just skip downloading untested 3D cores, since they can crash on this chip.
 
 ---
 
-## Controls & Hotkeys
+## 🎮 Controls & Hotkeys
 
 | Where | Buttons | What It Does |
 | :--- | :--- | :--- |
-| **Launcher** | D-Pad / Left Stick | Move |
-| **Launcher** | `A` / `Start` | Open / Confirm / Preview Boot Splash |
-| **Launcher** | `Left` / `Right` | Switch Last 5 Games, Themes, Splashes, CPU Profile, or Pages |
-| **Launcher** | `B` | Go Back |
-| **Game Browser** | `A` / `X` / `Y` | Launch Game / Pick Core / Toggle Favorite (`*`) |
+| **Menus** | D-Pad / Left Stick | Move |
+| **Menus** | `A` / `Start` | Open / Confirm / Preview Splash |
+| **Menus** | `Left` / `Right` | Flip Last 5 Games, Themes, Splashes, Settings, or Pages |
+| **Menus** | `B` | Go Back |
+| **Game Browser** | `A` / `X` / `Y` | Play / Pick Core / Favorite (`★`) |
+| **Game Browser** | `SELECT` | 🎲 Surprise Me! (Random Game) |
 | **Game Browser** | `L1` / `R1` | Jump Page Up / Down |
 | **Anywhere** | `Vol+` / `Vol-` | Speaker Volume *(saved automatically)* |
 | **Anywhere** | `Menu + Vol+` / `Vol-` | Screen Brightness *(saved automatically)* |
 | **Anywhere** | `Power` *(quick tap)* | Sleep / Wake |
 | **Anywhere** | `Power` *(hold ~2.5s)* | Safe Power Off |
 | **Anywhere** | `Menu + Select` *(hold 1.5s)* | Force-Quit a Frozen Game |
-| **In-Game (RetroArch)** | `Menu + X` | Open RetroArch Quick Menu |
-| **In-Game (RetroArch)** | `Menu + R1` / `L1` | Save State / Load State |
-| **In-Game (RetroArch)** | `Menu + R2` | Toggle Fast-Forward |
-| **In-Game (RetroArch)** | `Menu + Start` *(x2)* | Quit Game Back to IndigOS |
+| **In-Game** | `Menu + X` | Open RetroArch Quick Menu |
+| **In-Game** | `Menu + R1` / `L1` | Save State / Load State |
+| **In-Game** | `Menu + R2` | Fast-Forward |
+| **In-Game** | `Menu + Start` *(x2)* | Quit Back to IndigOS |
 
 ---
 
-## First-Time Setup *(Quick Start)*
+## 🚀 Quick Start Setup
 
-1. **Download & Flash:** Grab `indigos-rg35xx-pro-v1.2.img.gz` from **[Releases](../../releases)** and flash it to a microSD card (TF1 slot) using BalenaEtcher, Raspberry Pi Imager, Rufus, or `dd`.
-2. **Expand the `ROMS` Partition *(Important!)*:** To keep downloads tiny (`129 MB`), the `ROMS` partition starts at 64 MB. Before copying games, expand partition 3 (`ROMS`, FAT32) to fill your card using GParted (Linux), DiskGenius / MiniTool (Windows), or Disk Utility. *(Using two SD cards? A FAT32 card in TF2 is picked up automatically!)*
-3. **Boot Once:** Turn on your RG35XX Pro — IndigOS automatically creates all your game, save, and config folders on `ROMS`.
-4. **Add Your Own Games & BIOS:** Copy your legally owned ROMs into folders like `/GBA`, `/PS1`, `/SNES`, etc., and any needed BIOS files into `/system` *(names are case-sensitive — e.g., `syscard3.pce`, `scph5501.bin`, `gba_bios.bin`)*.
-5. **Optional Extras (All Easy & Built-In!):**
-   - **Custom Boot Splash:** Rename any photo (`640×480` 4:3 recommended, under ~2 MB) to lowercase `boot.jpg` or `boot.png`, drop it in `/roms/config/`, pick **Custom** in **Settings → Boot Splash**, and press **`A`** to preview! *(Keep the bottom ~80 px simple so the loading bar stays easy to read. Missing or broken images safely fall back to stock.)*
-   - **Wi-Fi & Wireless Transfers (SSH/SFTP):** Open `wifi.txt` on your `ROMS` partition, add one or more Wi-Fi Name + Password pairs, and toggle **Wi-Fi & SSH/SFTP** ON in the launcher. Connect to `root@<IP>` (password: `rg35xx`) — Wi-Fi stays completely OFF when you don't need it!
-   - **Download More Cores:** Turn Wi-Fi ON → open **RetroArch → Online Updater → Update Core Info Files** → browse **Core Downloader**.
-   - **Standalone DraStic (NDS):** Drop your own `aarch64` DraStic files into `/roms/drastic/` (so `/roms/drastic/drastic` exists). Controls: Left Stick = stylus, `L3` = tap, `L2` = swap screens, `R2` = fast-forward.
-6. **Charging Tip:** Use a standard **5V/2A** charger (avoid high-wattage USB-C PD fast chargers). If a PD charger or drained battery ever acts quirky, unplug it, tap **Reset**, and charge with a 5V/2A block.
+1. **Download & Flash:** Grab `indigos-rg35xx-pro-v2.0.img.gz` from **[Releases](../../releases)** and flash it to a microSD card (TF1 slot) with BalenaEtcher, Raspberry Pi Imager, or Rufus.
+2. **Expand the `ROMS` Partition:** To keep the download tiny, the `ROMS` partition starts at 64 MB. Expand partition 3 (`ROMS`, FAT32) to fill your card with GParted (Linux), DiskGenius / MiniTool (Windows), or Disk Utility. *(Using a second SD card in TF2? Just format it FAT32 — IndigOS uses it automatically!)*
+3. **Boot Once:** Power on your RG35XX Pro and IndigOS will automatically create all your folders on `ROMS` (`/GBA`, `/PS1`, `/SNES`, `/system`, `/saves`, `/backups`, etc.).
+4. **Copy Your Games & BIOS:** Drop your legally owned ROMs into their console folders and any needed BIOS files into `/system` *(exact lowercase names like `syscard3.pce`, `scph5501.bin`, `gba_bios.bin`)*.
+5. **Fun Extras (All Built In!):**
+   - 🖼️ **Custom Boot Splash:** Rename any photo (`640×480` looks sharpest, keep under ~2 MB) to lowercase `boot.jpg` or `boot.png`, place it in `/roms/config/`, pick **Custom** in **Settings → Boot Splash**, and press `A` to preview! *(Keep the bottom ~80 px clean so the loading bar stays easy to read. Missing or broken files safely fall back to the stock splash.)*
+   - 📡 **Wireless Game Transfers (Wi-Fi / SSH / SFTP):** Add your Wi-Fi Name on line 1 and Password on line 2 of `wifi.txt` on your `ROMS` partition, then toggle **Wi-Fi & SSH/SFTP** ON from Home. Connect to `root@<IP>` (password: `rg35xx`) — Wi-Fi stays completely off whenever you aren't using it.
+   - 💾 **One-Click Backups:** Back up all your saves, states, favorites, and configs into `/roms/backups/` anytime from Settings before upgrading or swapping cards.
+   - ⏰ **Custom Clock (Time-Travel Friendly!):** Set any date/time in **Settings → Date & Time** (and toggle 12h/24h with `Y`). Turning Wi-Fi on will **never** overwrite your clock unless you press `X` to sync internet time.
+   - 🕹️ **Optional Standalone DraStic (NDS):** Copy your own `aarch64` DraStic files into `/roms/drastic/` (so `/roms/drastic/drastic` exists). Left Stick moves the stylus, `L3` taps, `L2` swaps screens, `R2` fast-forwards.
+6. **🔋 Charging Tip:** Use a regular **5V/2A** charger (avoid high-wattage USB-C PD fast chargers). If a drained battery ever acts quirky on a PD brick, unplug it, tap **Reset**, and plug into a standard 5V/2A charger.
 
 ---
 
-## Building From Source
+## 🛠️ Want to Build It Yourself?
 
-IndigOS builds cleanly inside a Podman (or Docker) container using Buildroot `2026.02.3`:
+Everything needed to compile IndigOS from source is right in this repo (runs cleanly inside Podman or Docker):
 
 ```bash
 git clone --depth 1 --branch 2026.02.3 https://gitlab.com/buildroot.org/buildroot.git
@@ -116,20 +114,20 @@ podman build -t rg35xx-builder -f Containerfile .
 ./build.sh
 ```
 
-Your ready-to-flash image appears at `output/images/sdcard.img`. See **[TECHNICAL.md](TECHNICAL.md)** for full architecture notes, custom packages, and patch details.
+See **[TECHNICAL.md](TECHNICAL.md)** for the complete kernel, GPU, patch, and Buildroot breakdown.
 
 ---
 
-## About This Project *(AI-Assisted Learning Project)*
+## 💜 About This Project
 
-IndigOS started as a fun, hands-on way to learn how a real Linux OS is built from scratch — using AI coding assistance to help wire up Buildroot packages, write the custom C tools (`rg35xx-launcher`, `rg35xx-pad`, `rg35xx-splash`), tune device settings, and track down tricky bugs. Every single feature, fix, and release image is tested directly on real Anbernic RG35XX Pro hardware. Happy gaming! 🎮
+IndigOS started as a personal learning project to figure out how Linux handheld OSes are built from scratch — using AI coding assistance along the way to help write the custom C apps, wire up configs, and hunt down weird hardware bugs. Every single feature, button fix, and release image is tested by hand on my own Anbernic RG35XX Pro. Hope you enjoy playing on it as much as I enjoyed building it! 🎮✨
 
-## Credits
+### Credits
 
-Standing on the shoulders of an amazing open-source handheld community — huge thanks to **ROCKNIX**, **Mainline Linux**, **U-Boot**, **ARM Trusted Firmware**, **Buildroot**, **Mesa Panfrost**, **stb_image**, and **RetroArch / libretro**!
+Huge thanks to the open-source projects that make homebrew handhelds possible: **ROCKNIX**, **Linux**, **U-Boot**, **ARM Trusted Firmware**, **Buildroot**, **Mesa Panfrost**, **stb_image & stb_truetype**, and **RetroArch / libretro**.
 
-## Legal Disclaimer & No Warranty
+### Legal Disclaimer & No Warranty
 
-This software, build tree, and any release images are provided **"AS IS"**, without warranty of any kind, express or implied. By downloading, building, flashing, or running IndigOS (including optional custom boot splash images or extra downloaded cores), you accept full responsibility for any risk, including bricked hardware, charging/battery issues, SD card corruption, or data/save loss. Always back up your SD card and saves first.
+IndigOS, its source tree, and any release images are provided **"AS IS"** with no warranty of any kind. Flashing or running custom firmware (including custom boot splashes or extra downloaded cores) is done at your own risk — always back up your SD card and saves first.
 
-No game ROMs, console BIOS/firmware files, proprietary stock OS files, or closed-source binaries are included. Piracy is not supported; users are solely responsible for supplying legally owned software. Not affiliated with or endorsed by Anbernic, Allwinner, Nintendo, Sony, or any other trademark holder.
+No game ROMs, console BIOS/firmware files, proprietary stock OS files, or closed-source binaries are included. Piracy is not supported; please only use games and files you legally own. Not affiliated with or endorsed by Anbernic, Allwinner, Nintendo, Sony, or any other trademark holder.

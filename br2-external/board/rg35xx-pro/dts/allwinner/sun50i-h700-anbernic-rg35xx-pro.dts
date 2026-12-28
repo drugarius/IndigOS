@@ -110,6 +110,15 @@
 };
 
 &gpio_keys_gamepad {
+	/* Fix upstream rg35xx-2024.dts PA2/PA3 swap: physical X (North)=PA2, Y (West)=PA3 */
+	button-x {
+		gpios = <&pio 0 2 GPIO_ACTIVE_LOW>; /* PA2 */
+	};
+
+	button-y {
+		gpios = <&pio 0 3 GPIO_ACTIVE_LOW>; /* PA3 */
+	};
+
 	button-thumbl {
 		label = "GPIO Thumb Left";
 		gpios = <&pio 4 8 GPIO_ACTIVE_LOW>; /* PE8 */

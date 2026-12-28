@@ -157,7 +157,7 @@ case "$1" in
     sync
 
     # Enable 512 MB LZ4 zram swap to protect 1 GB RAM in N64/PSP
-    [ -x /usr/bin/rg35xx-splash ] && /usr/bin/rg35xx-splash --bar-only 65 "Enabling 512 MB zram swap..." >/dev/null 2>&1 || true
+    [ -x /usr/bin/rg35xx-splash ] && /usr/bin/rg35xx-splash --bar-only 65 "Preparing system memory..." >/dev/null 2>&1 || true
     if [ -b /dev/zram0 ] && [ -w /sys/block/zram0/disksize ]; then
       echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
       echo 536870912 > /sys/block/zram0/disksize

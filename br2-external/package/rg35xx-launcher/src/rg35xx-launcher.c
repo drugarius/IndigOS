@@ -22,7 +22,12 @@
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+#include "fb_ui.h"
 
+static int g_total_roms_cached = -1;
+static int count_all_roms(void);
+
+#define INDIGOS_VERSION "v2.0"
 #define MAX_INPUT_FDS 16
 #define MAX_RECENT 5
 
@@ -33,8 +38,7 @@ typedef enum {
 	ACTION_DRASTIC,
 	ACTION_WIFI,
 	ACTION_SETTINGS,
-	ACTION_REBOOT,
-	ACTION_POWEROFF,
+	ACTION_POWER,
 	ACTION_COUNT
 } menu_action_t;
 
@@ -45,8 +49,7 @@ static const char *MENU_LABELS[ACTION_COUNT] = {
 	"DraStic    (Nintendo DS - Standalone)",
 	"Wi-Fi & SSH/SFTP",
 	"Settings, Themes & System",
-	"Reboot",
-	"Power Off"
+	"Power  (Reboot / Power Off)"
 };
 
 typedef struct {
@@ -100,6 +103,20 @@ static const cpu_profile_t CPU_PROFILES[] = {
 #define CPU_PROFILE_COUNT ((int)(sizeof(CPU_PROFILES) / sizeof(CPU_PROFILES[0])))
 static int current_cpu_profile = 1; /* Balanced */
 
+typedef struct {
+	const char *id;
+	const char *name;
+} ui_scale_t;
+
+static const ui_scale_t UI_SCALES[] = {
+	{ "compact",  "Compact" },
+	{ "standard", "Standard (Default)" },
+	{ "large",    "Large" }
+};
+
+#define UI_SCALE_COUNT ((int)(sizeof(UI_SCALES) / sizeof(UI_SCALES[0])))
+static int current_ui_scale = 1; /* Standard */
+
 typedef enum {
 	EV_NONE = 0,
 	EV_UP,
@@ -112,6 +129,7 @@ typedef enum {
 	EV_Y,
 	EV_L,
 	EV_R,
+	EV_SELECT,
 	EV_REFRESH
 } nav_event_t;
 
@@ -147,6 +165,7 @@ static void apply_theme(int idx)
 
 static void restore_term(void)
 {
+	fb_ui_close();
 	if (term_raw) {
 		tcsetattr(STDIN_FILENO, TCSANOW, &orig_termios);
 		term_raw = false;
@@ -271,6 +290,21 @@ static void load_saved_theme(void)
 			break;
 		}
 	}
+
+	char sc[32] = "";
+	read_first_line("/roms/config/ui_scale", sc, sizeof(sc));
+	current_ui_scale = 1; /* Standard default */
+	for (int i = 0; i < UI_SCALE_COUNT; i++) {
+		if (strcmp(sc, UI_SCALES[i].id) == 0) {
+			current_ui_scale = i;
+			break;
+		}
+	}
+	fb_ui_set_font_preset(current_ui_scale);
+
+	char c12[16] = "";
+	read_first_line("/roms/config/clock_12h", c12, sizeof(c12));
+	fb_ui_set_clock_12h(c12[0] == '1');
 }
 
 static void apply_cpu_profile(int idx)
@@ -320,7 +354,7 @@ static bool read_retroarch_bool(const char *key)
 	return found;
 }
 
-static void set_retroarch_bool(const char *key, bool val)
+static void set_retroarch_str(const char *key, const char *val)
 {
 	const char *path = "/roms/config/retroarch.cfg";
 	const char *tmp = "/roms/config/retroarch.cfg.tmp";
@@ -337,7 +371,7 @@ static void set_retroarch_bool(const char *key, bool val)
 		while (fgets(line, sizeof(line), in)) {
 			if (!replaced && strncmp(line, key, klen) == 0 &&
 			    (line[klen] == ' ' || line[klen] == '=')) {
-				fprintf(out, "%s = \"%s\"\n", key, val ? "true" : "false");
+				fprintf(out, "%s = \"%s\"\n", key, val);
 				replaced = true;
 			} else {
 				fputs(line, out);
@@ -346,9 +380,14 @@ static void set_retroarch_bool(const char *key, bool val)
 		fclose(in);
 	}
 	if (!replaced)
-		fprintf(out, "%s = \"%s\"\n", key, val ? "true" : "false");
+		fprintf(out, "%s = \"%s\"\n", key, val);
 	fclose(out);
 	rename(tmp, path);
+}
+
+static void set_retroarch_bool(const char *key, bool val)
+{
+	set_retroarch_str(key, val ? "true" : "false");
 }
 
 static void read_ram_overlay_line(char *out, size_t len)
@@ -392,18 +431,32 @@ static nav_event_t wait_nav_event(int fds[MAX_INPUT_FDS], int count)
 	char prev_bri[16] = "";
 	read_first_line("/tmp/rg35xx-vol", prev_vol, sizeof(prev_vol));
 	read_first_line("/tmp/rg35xx-bright", prev_bri, sizeof(prev_bri));
+	time_t prev_min = time(NULL) / 60;
 
 	while (1) {
-		int r = poll(pfds, nfds, 200);
-		if (r <= 0) {
-			char cur_vol[16] = "";
-			char cur_bri[16] = "";
-			read_first_line("/tmp/rg35xx-vol", cur_vol, sizeof(cur_vol));
-			read_first_line("/tmp/rg35xx-bright", cur_bri, sizeof(cur_bri));
-			if (strcmp(cur_vol, prev_vol) != 0 || strcmp(cur_bri, prev_bri) != 0)
-				return EV_REFRESH;
-			continue;
+		int r = poll(pfds, nfds, 75);
+
+		/* Check live Volume / Brightness slider updates, OSD auto-hide, and minute tick */
+		char cur_vol[16] = "";
+		char cur_bri[16] = "";
+		read_first_line("/tmp/rg35xx-vol", cur_vol, sizeof(cur_vol));
+		read_first_line("/tmp/rg35xx-bright", cur_bri, sizeof(cur_bri));
+		if (cur_vol[0] != '\0' && strcmp(cur_vol, prev_vol) != 0) {
+			fb_ui_trigger_osd(1, atoi(cur_vol), current_theme);
+			return EV_REFRESH;
 		}
+		if (cur_bri[0] != '\0' && strcmp(cur_bri, prev_bri) != 0) {
+			fb_ui_trigger_osd(2, atoi(cur_bri), current_theme);
+			return EV_REFRESH;
+		}
+		if (fb_ui_check_osd_expired())
+			return EV_REFRESH;
+		time_t cur_min = time(NULL) / 60;
+		if (cur_min != prev_min)
+			return EV_REFRESH;
+
+		if (r <= 0)
+			continue;
 
 		for (int i = 0; i < count; i++) {
 			if (!(pfds[i].revents & POLLIN))
@@ -441,6 +494,8 @@ static nav_event_t wait_nav_event(int fds[MAX_INPUT_FDS], int count)
 						return EV_L;
 					case BTN_TR:
 						return EV_R;
+					case BTN_SELECT:
+						return EV_SELECT;
 					default:
 						break;
 					}
@@ -672,8 +727,226 @@ static int load_recent_games(last_game_t out[MAX_RECENT])
 	return count;
 }
 
+static int read_ram_used_mb(void)
+{
+	FILE *f = fopen("/proc/meminfo", "r");
+	if (!f) return 0;
+	long mem_total = 0, mem_avail = 0;
+	char line[128];
+	while (fgets(line, sizeof(line), f)) {
+		if (strncmp(line, "MemTotal:", 9) == 0)
+			sscanf(line + 9, "%ld", &mem_total);
+		else if (strncmp(line, "MemAvailable:", 13) == 0)
+			sscanf(line + 13, "%ld", &mem_avail);
+	}
+	fclose(f);
+	if (mem_total <= 0) return 0;
+	long used = (mem_total - mem_avail) / 1024;
+	return used > 0 ? (int)used : 0;
+}
+
+static void read_bat_info(int *pct_out, bool *charging_out)
+{
+	char bat_cap[32] = "";
+	char bat_stat[32] = "";
+	read_first_line("/sys/class/power_supply/battery/capacity", bat_cap, sizeof(bat_cap));
+	if (bat_cap[0] == '\0')
+		read_first_line("/sys/class/power_supply/axp20x-battery/capacity", bat_cap, sizeof(bat_cap));
+	read_first_line("/sys/class/power_supply/battery/status", bat_stat, sizeof(bat_stat));
+	if (bat_stat[0] == '\0')
+		read_first_line("/sys/class/power_supply/axp20x-battery/status", bat_stat, sizeof(bat_stat));
+
+	*pct_out = (bat_cap[0] != '\0') ? atoi(bat_cap) : -1;
+	*charging_out = (strcasecmp(bat_stat, "Charging") == 0);
+}
+
+static void draw_vol_bri_right(const ui_palette_t *pal)
+{
+	char vol_buf[16] = "84";
+	read_first_line("/tmp/rg35xx-vol", vol_buf, sizeof(vol_buf));
+	if (vol_buf[0] == '\0') strcpy(vol_buf, "84");
+
+	char bri_buf[16] = "--";
+	read_first_line("/tmp/rg35xx-bright", bri_buf, sizeof(bri_buf));
+	if (bri_buf[0] == '\0') strcpy(bri_buf, "--");
+
+	char s[48];
+	snprintf(s, sizeof(s), "Vol %s%%   |   Bri %s%%", vol_buf, bri_buf);
+	int w = fb_measure_text(UI_FONT_BADGE, s);
+	fb_draw_text(UI_FONT_BADGE, g_ui.w - 18 - w, g_ui.h - 29, s, pal->txt_dim);
+}
+
+static void wait_any_key_silent(int fds[MAX_INPUT_FDS], int count)
+{
+	drain_inputs(fds, count);
+	struct pollfd pfds[MAX_INPUT_FDS + 1];
+	for (int i = 0; i < count; i++) {
+		pfds[i].fd = fds[i];
+		pfds[i].events = POLLIN;
+	}
+	pfds[count].fd = STDIN_FILENO;
+	pfds[count].events = POLLIN;
+
+	while (1) {
+		if (poll(pfds, count + 1, 250) <= 0)
+			continue;
+		for (int i = 0; i < count; i++) {
+			if (!(pfds[i].revents & POLLIN))
+				continue;
+			struct input_event ev;
+			while (read(fds[i], &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
+				if (ev.type == EV_KEY && ev.value == 1)
+					return;
+			}
+		}
+		if (pfds[count].revents & POLLIN) {
+			unsigned char ch = 0;
+			if (read(STDIN_FILENO, &ch, 1) == 1)
+				return;
+		}
+	}
+}
+
+static void show_ui_notice(int fds[MAX_INPUT_FDS], int count,
+                           const char *title, const char *line1, const char *line2)
+{
+	if (!fb_ui_open()) {
+		printf("\033[2J\033[H\n\n  %s\n  %s\n  %s\n", title, line1, line2 ? line2 : "");
+		fflush(stdout);
+		wait_any_key_silent(fds, count);
+		return;
+	}
+	ui_palette_t pal = ui_palette_for_theme(current_theme);
+	int bat_pct = -1;
+	bool chg = false;
+	read_bat_info(&bat_pct, &chg);
+
+	fb_clear(pal.bg);
+	fb_draw_top_bar("IndigOS", title, &pal, read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
+
+	int cw = 520, ch = 170;
+	int cx = (g_ui.w - cw) / 2, cy = (g_ui.h - ch) / 2;
+	fb_draw_rounded_box(cx, cy, cw, ch, 14, pal.bar_bg, true, pal.accent, 2);
+
+	int w1 = fb_measure_text(UI_FONT_ITEM_B, line1);
+	fb_draw_text(UI_FONT_ITEM_B, cx + (cw - w1) / 2, cy + 42, line1, pal.gold);
+	if (line2 && line2[0] != '\0') {
+		int w2 = fb_measure_text(UI_FONT_SUB, line2);
+		fb_draw_text(UI_FONT_SUB, cx + (cw - w2) / 2, cy + 84, line2, pal.txt_dim);
+	}
+	const char *hint = "Press any button to continue";
+	int w3 = fb_measure_text(UI_FONT_SUB, hint);
+	fb_draw_text(UI_FONT_SUB, cx + (cw - w3) / 2, cy + 126, hint, pal.acc_soft);
+
+	fb_draw_bottom_bar_bg(&pal);
+	fb_draw_keycap(18, g_ui.h - 33, "B", "Back", &pal);
+	draw_vol_bri_right(&pal);
+	fb_ui_present();
+
+	wait_any_key_silent(fds, count);
+}
+
+#include "minigames.h"
+
 static void draw_menu(int selected, const last_game_t *recent, int nrecent, int resume_idx)
 {
+	if (fb_ui_open()) {
+		ui_palette_t pal = ui_palette_for_theme(current_theme);
+		int bat_pct = -1;
+		bool chg = false;
+		read_bat_info(&bat_pct, &chg);
+		bool show_ram = read_retroarch_bool("memory_show");
+
+		char wifi_state[16] = "";
+		read_first_line("/sys/class/net/wlan0/operstate", wifi_state, sizeof(wifi_state));
+		bool wifi_on = (strcmp(wifi_state, "up") == 0);
+
+		if (g_total_roms_cached < 0)
+			g_total_roms_cached = count_all_roms();
+
+		fb_clear(pal.bg);
+		fb_draw_top_bar("IndigOS", INDIGOS_VERSION, &pal, show_ram, read_ram_used_mb(), bat_pct, chg);
+
+		int y0 = 68;
+		int row_h = 48;
+		for (int i = 0; i < ACTION_COUNT; i++) {
+			int ry = y0 + i * (row_h + 4);
+			char title[64] = "";
+			char sub[160] = "";
+			char badge[24] = "";
+			int tone = 0;
+
+			switch (i) {
+			case ACTION_RETROARCH:
+				snprintf(title, sizeof(title), "RetroArch");
+				snprintf(sub, sizeof(sub), "Ready Player 1");
+				break;
+			case ACTION_RESUME:
+				if (nrecent > 0) {
+					int idx = (resume_idx >= 0 && resume_idx < nrecent) ? resume_idx : 0;
+					const last_game_t *g = &recent[idx];
+					if (nrecent > 1) {
+						snprintf(title, sizeof(title), "Resume (%d/%d)", idx + 1, nrecent);
+						if (g->is_drastic)
+							snprintf(sub, sizeof(sub), "< [NDS] %s >", g->label);
+						else
+							snprintf(sub, sizeof(sub), "< %s >", g->label);
+						snprintf(badge, sizeof(badge), "L/R");
+						tone = 1;
+					} else {
+						snprintf(title, sizeof(title), "Resume");
+						if (g->is_drastic)
+							snprintf(sub, sizeof(sub), "[NDS] %s", g->label);
+						else
+							snprintf(sub, sizeof(sub), "%s", g->label);
+					}
+				} else {
+					snprintf(title, sizeof(title), "Resume Last Game");
+					snprintf(sub, sizeof(sub), "No recent game yet");
+				}
+				break;
+			case ACTION_BROWSE:
+				snprintf(title, sizeof(title), "Browse Games");
+				snprintf(sub, sizeof(sub), "Favorites, Systems & IndigOS Games");
+				if (g_total_roms_cached > 0) {
+					snprintf(badge, sizeof(badge), "%d", g_total_roms_cached);
+					tone = 1;
+				}
+				break;
+			case ACTION_DRASTIC:
+				snprintf(title, sizeof(title), "DraStic");
+				snprintf(sub, sizeof(sub), "Nintendo DS Standalone");
+				break;
+			case ACTION_WIFI:
+				snprintf(title, sizeof(title), "Wi-Fi & SSH/SFTP");
+				snprintf(sub, sizeof(sub), "Wireless file transfer");
+				snprintf(badge, sizeof(badge), "%s", wifi_on ? "ON" : "OFF");
+				tone = wifi_on ? 2 : 0;
+				break;
+			case ACTION_SETTINGS:
+				snprintf(title, sizeof(title), "Settings, Themes & System");
+				snprintf(sub, sizeof(sub), "Splashes, CPU, Clock, Backups");
+				break;
+			case ACTION_POWER:
+				snprintf(title, sizeof(title), "Power");
+				snprintf(sub, sizeof(sub), "Reboot or power off");
+				break;
+			}
+
+			fb_draw_menu_row(ry, row_h, (i == selected), title, sub, badge, tone, false, &pal);
+		}
+
+		fb_draw_bottom_bar_bg(&pal);
+		int kx = 18;
+		kx = fb_draw_keycap(kx, g_ui.h - 33, "A", "Launch", &pal);
+		if (selected == ACTION_RESUME && nrecent > 1)
+			fb_draw_keycap(kx, g_ui.h - 33, "L/R", "Switch Game", &pal);
+		draw_vol_bri_right(&pal);
+
+		fb_ui_present();
+		return;
+	}
+
 	char bat_cap[32] = "";
 	char bat_stat[32] = "";
 	read_first_line("/sys/class/power_supply/battery/capacity", bat_cap, sizeof(bat_cap));
@@ -787,45 +1060,48 @@ static void draw_menu(int selected, const last_game_t *recent, int nrecent, int 
 	fflush(stdout);
 }
 
-static void wait_any_button(int fds[MAX_INPUT_FDS], int count)
-{
-	int pad = center_pad(74);
-	printf("\n");
-	print_pad(pad);
-	printf("  Press any button to return to launcher...\n");
-	fflush(stdout);
-	drain_inputs(fds, count);
-
-	struct pollfd pfds[MAX_INPUT_FDS + 1];
-	for (int i = 0; i < count; i++) {
-		pfds[i].fd = fds[i];
-		pfds[i].events = POLLIN;
-	}
-	pfds[count].fd = STDIN_FILENO;
-	pfds[count].events = POLLIN;
-
-	while (1) {
-		if (poll(pfds, count + 1, 250) <= 0)
-			continue;
-		for (int i = 0; i < count; i++) {
-			if (!(pfds[i].revents & POLLIN))
-				continue;
-			struct input_event ev;
-			while (read(fds[i], &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
-				if (ev.type == EV_KEY && ev.value == 1)
-					return;
-			}
-		}
-		if (pfds[count].revents & POLLIN) {
-			unsigned char ch = 0;
-			if (read(STDIN_FILENO, &ch, 1) == 1)
-				return;
-		}
-	}
-}
-
 static void draw_loading_screen(const char *label)
 {
+	if (fb_ui_open()) {
+		ui_palette_t pal = ui_palette_for_theme(current_theme);
+		fb_clear(pal.bg);
+
+		int cw = 480, ch = 264;
+		int cx = (g_ui.w - cw) / 2, cy = (g_ui.h - ch) / 2;
+		fb_draw_rounded_box(cx, cy, cw, ch, 18, pal.bar_bg, true, pal.accent, 2);
+
+		/* Use big theme-tinted RetroArch Space Invader logo when launching RetroArch / games;
+		 * use 3x crisp pixel IndigOS handheld logo for Reboot / Power Off / DraStic! */
+		bool use_indigos_icon = (strstr(label, "Reboot") || strstr(label, "Power") ||
+		                         strstr(label, "DraStic") || strstr(label, "NDS"));
+		if (!use_indigos_icon && g_ui.ra_rgba) {
+			fb_draw_retroarch_logo(cx + cw / 2, cy + 84, 128, pal.acc_soft);
+		} else if (g_ui.icon_rgba) {
+			int sc = 3;
+			fb_draw_icon_scaled(cx + (cw - g_ui.icon_w * sc) / 2, cy + 48, sc);
+		}
+
+		int tw = fb_measure_text(UI_FONT_TITLE, label);
+		if (tw > cw - 36) {
+			int fw = fb_measure_text(UI_FONT_ITEM_B, label);
+			if (fw > cw - 36)
+				fb_draw_text_ellipsis(UI_FONT_ITEM_B, cx + 18, cy + 162, cw - 36, label, pal.txt);
+			else
+				fb_draw_text(UI_FONT_ITEM_B, cx + (cw - fw) / 2, cy + 162, label, pal.txt);
+		} else {
+			fb_draw_text(UI_FONT_TITLE, cx + (cw - tw) / 2, cy + 158, label, pal.txt);
+		}
+
+		const char *sub = "Please wait a few seconds...";
+		int sw = fb_measure_text(UI_FONT_SUB, sub);
+		fb_draw_text(UI_FONT_SUB, cx + (cw - sw) / 2, cy + 206, sub, pal.txt_dim);
+
+		fb_ui_present();
+		usleep(200000);
+		fb_ui_close();
+		return;
+	}
+
 	int pad = center_pad(38);
 	int len = (int)strlen(label);
 	if (len > 34) len = 34;
@@ -884,32 +1160,68 @@ static void run_child(const char *const argv[], const char *workdir,
 	setup_term();
 }
 
-static void run_cmd_indented(const char *cmd, int pad)
+static void render_wifi_card(const char *status_badge, int badge_tone,
+                             const char *headline, char lines[][96], int nlines,
+                             bool waiting_key)
 {
-	FILE *fp = popen(cmd, "r");
-	if (!fp)
+	if (!fb_ui_open())
 		return;
-	char line[256];
-	while (fgets(line, sizeof(line), fp)) {
-		print_pad(pad);
-		fputs(line, stdout);
+	ui_palette_t pal = ui_palette_for_theme(current_theme);
+	int bat_pct = -1;
+	bool chg = false;
+	read_bat_info(&bat_pct, &chg);
+
+	fb_clear(pal.bg);
+	fb_draw_top_bar("Wi-Fi & SSH/SFTP", "Manager", &pal,
+	                read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
+
+	int cx = 24, cy = 72, cw = g_ui.w - 48, ch = g_ui.h - 130;
+	fb_draw_rounded_box(cx, cy, cw, ch, 14, pal.bar_bg, true, pal.accent, 2);
+
+	/* Header inside card */
+	fb_draw_text(UI_FONT_ITEM_B, cx + 22, cy + 18, headline, pal.txt);
+	int bw = fb_measure_text(UI_FONT_BADGE, status_badge) + 20;
+	if (bw < 54) bw = 54;
+	int bx = cx + cw - 20 - bw;
+	uint32_t btxt = (badge_tone == 2) ? pal.green : (badge_tone == 3 ? pal.red : pal.gold);
+	fb_draw_rounded_box(bx, cy + 16, bw, 26, 10, pal.pill_bg, true, pal.border, 1);
+	int btx = bx + (bw - fb_measure_text(UI_FONT_BADGE, status_badge)) / 2;
+	fb_draw_text(UI_FONT_BADGE, btx, cy + 21, status_badge, btxt);
+
+	fb_fill_rect(cx + 18, cy + 54, cw - 36, 1, pal.border);
+
+	int ly = cy + 68;
+	int max_vis = (ch - 82) / 24;
+	int start = (nlines > max_vis) ? (nlines - max_vis) : 0;
+	for (int i = start; i < nlines; i++) {
+		uint32_t col = pal.txt_dim;
+		ui_font_id_t fid = UI_FONT_SUB;
+		if (strstr(lines[i], "IP Address") || strstr(lines[i], "SSH") ||
+		    strstr(lines[i], "SFTP") || strstr(lines[i], "Password")) {
+			col = pal.acc_soft;
+			fid = UI_FONT_BADGE;
+		} else if (strstr(lines[i], "are ON!") || strstr(lines[i], "are OFF")) {
+			col = pal.green;
+			fid = UI_FONT_ITEM_B;
+		} else if (strstr(lines[i], "ERROR") || strstr(lines[i], "Could not") ||
+		           strstr(lines[i], "Please edit")) {
+			col = pal.gold;
+		}
+		fb_draw_text_ellipsis(fid, cx + 22, ly, cw - 44, lines[i], col);
+		ly += 24;
 	}
-	pclose(fp);
+
+	fb_draw_bottom_bar_bg(&pal);
+	if (waiting_key)
+		fb_draw_keycap(18, g_ui.h - 33, "ANY", "Return to Launcher", &pal);
+	else
+		fb_draw_text(UI_FONT_SUB, 20, g_ui.h - 29, "Please wait...", pal.gold);
+	draw_vol_bri_right(&pal);
+	fb_ui_present();
 }
 
 static void toggle_wifi_ssh(int fds[MAX_INPUT_FDS], int count)
 {
-	int pad = center_pad(74);
-	apply_theme(current_theme);
-	printf("\033[2J\033[H\n");
-	print_pad(pad);
-	printf("\033[1;35m==========================================================================\033[0m\n");
-	print_pad(pad);
-	printf("\033[1;37m                         Wi-Fi & SSH/SFTP Manager                         \033[0m\n");
-	print_pad(pad);
-	printf("\033[1;35m==========================================================================\033[0m\n\n");
-	fflush(stdout);
-
 	FILE *fp = popen("/usr/bin/rg35xx-wifi status", "r");
 	char status[64] = "OFF";
 	if (fp) {
@@ -921,18 +1233,53 @@ static void toggle_wifi_ssh(int fds[MAX_INPUT_FDS], int count)
 		pclose(fp);
 	}
 
-	if (strncmp(status, "ON", 2) == 0) {
-		print_pad(pad); printf("Current status: \033[1;32m%s\033[0m\n\n", status);
-		print_pad(pad); printf("Turning Wi-Fi & SSH OFF...\n\n");
-		fflush(stdout);
-		run_cmd_indented("/usr/bin/rg35xx-wifi off", pad);
+	bool turning_off = (strncmp(status, "ON", 2) == 0);
+	char lines[16][96];
+	int nlines = 0;
+
+	if (turning_off) {
+		snprintf(lines[nlines++], 96, "Current status: %s", status);
+		snprintf(lines[nlines++], 96, "Stopping SSH/SFTP and powering down Wi-Fi...");
+		render_wifi_card("STOPPING", 1, "Disabling Wi-Fi & SSH", lines, nlines, false);
 	} else {
-		print_pad(pad); printf("Current status: \033[0;90mOFF\033[0m\n\n");
-		print_pad(pad); printf("Turning Wi-Fi & SSH ON...\n\n");
-		fflush(stdout);
-		run_cmd_indented("/usr/bin/rg35xx-wifi on", pad);
+		snprintf(lines[nlines++], 96, "Scanning networks from /roms/wifi.txt...");
+		snprintf(lines[nlines++], 96, "Bringing up wlan0 and requesting DHCP IP...");
+		render_wifi_card("CONNECTING", 1, "Enabling Wi-Fi & SSH", lines, nlines, false);
 	}
-	wait_any_button(fds, count);
+
+	const char *cmd = turning_off ? "/usr/bin/rg35xx-wifi off 2>&1" : "/usr/bin/rg35xx-wifi on 2>&1";
+	FILE *rfp = popen(cmd, "r");
+	nlines = 0;
+	if (rfp) {
+		char buf[160];
+		while (fgets(buf, sizeof(buf), rfp) && nlines < 16) {
+			size_t n = strlen(buf);
+			while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
+				buf[--n] = '\0';
+			if (n == 0)
+				continue;
+			snprintf(lines[nlines++], 96, "%s", buf);
+		}
+		pclose(rfp);
+	}
+
+	/* Re-check final live status */
+	char final_st[64] = "OFF";
+	FILE *sfp = popen("/usr/bin/rg35xx-wifi status", "r");
+	if (sfp) {
+		if (fgets(final_st, sizeof(final_st), sfp)) {
+			size_t n = strlen(final_st);
+			while (n > 0 && (final_st[n - 1] == '\n' || final_st[n - 1] == '\r'))
+				final_st[--n] = '\0';
+		}
+		pclose(sfp);
+	}
+
+	bool is_on = (strncmp(final_st, "ON", 2) == 0);
+	render_wifi_card(is_on ? "ONLINE" : "OFFLINE", is_on ? 2 : 0,
+	                 is_on ? "Wi-Fi & SSH Ready" : "Wi-Fi & SSH Stopped",
+	                 lines, nlines, true);
+	wait_any_key_silent(fds, count);
 }
 
 static void show_sysinfo(int fds[MAX_INPUT_FDS], int count);
@@ -949,16 +1296,13 @@ static void preview_current_splash(int fds[MAX_INPUT_FDS], int count)
 		else if (access("/roms/config/boot.png", R_OK) == 0)
 			path = "/roms/config/boot.png";
 		else {
-			int pad = center_pad(74);
-			printf("\033[2J\033[H\n\n");
-			print_pad(pad);
-			printf("\033[1;33mNo custom boot splash found yet.\033[0m\n\n");
-			print_pad(pad);
-			printf("Copy any 640x480 image to /roms/config/boot.jpg (or boot.png)!\n");
-			wait_any_button(fds, count);
+			show_ui_notice(fds, count, "Custom Splash",
+			               "No custom boot splash found yet!",
+			               "Copy any 640x480 image to /roms/config/boot.jpg (or boot.png).");
 			return;
 		}
 	}
+	fb_ui_close();
 	char cmd[384];
 	snprintf(cmd, sizeof(cmd),
 	         "/usr/bin/rg35xx-splash 65 \"Preview: %s (Press any button)\" \"%s\" >/dev/null 2>&1",
@@ -966,33 +1310,7 @@ static void preview_current_splash(int fds[MAX_INPUT_FDS], int count)
 	int r = system(cmd);
 	(void)r;
 
-	/* Wait for any button without printing text over the framebuffer preview */
-	drain_inputs(fds, count);
-	struct pollfd pfds[MAX_INPUT_FDS + 1];
-	for (int i = 0; i < count; i++) {
-		pfds[i].fd = fds[i];
-		pfds[i].events = POLLIN;
-	}
-	pfds[count].fd = STDIN_FILENO;
-	pfds[count].events = POLLIN;
-	while (1) {
-		if (poll(pfds, count + 1, 250) <= 0)
-			continue;
-		for (int i = 0; i < count; i++) {
-			if (!(pfds[i].revents & POLLIN))
-				continue;
-			struct input_event ev;
-			while (read(fds[i], &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
-				if (ev.type == EV_KEY && ev.value == 1)
-					return;
-			}
-		}
-		if (pfds[count].revents & POLLIN) {
-			unsigned char ch = 0;
-			if (read(STDIN_FILENO, &ch, 1) == 1)
-				return;
-		}
-	}
+	wait_any_key_silent(fds, count);
 }
 
 static void format_bytes(unsigned long long bytes, char *out, size_t out_sz)
@@ -1012,9 +1330,6 @@ static void run_backup_screen(int fds[MAX_INPUT_FDS], int count)
 
 	drain_inputs(fds, count);
 	while (1) {
-		int pad = center_pad(74);
-
-		/* Count existing backups and find latest by filename */
 		int bcount = 0;
 		char latest_name[256] = "";
 		unsigned long long latest_size = 0;
@@ -1046,60 +1361,82 @@ static void run_backup_screen(int fds[MAX_INPUT_FDS], int count)
 			format_bytes(avail, free_str, sizeof(free_str));
 		}
 
-		apply_theme(current_theme);
-		printf("\033[2J\033[H\n");
-		print_pad(pad);
-		printf("\033[1;35m==========================================================================\033[0m\n");
-		print_pad(pad);
-		printf("\033[1;37m                   IndigOS Save & Config Backup Tool                      \033[0m\n");
-		print_pad(pad);
-		printf("\033[1;35m==========================================================================\033[0m\n\n");
+		if (fb_ui_open()) {
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			int bat_pct = -1;
+			bool chg = false;
+			read_bat_info(&bat_pct, &chg);
 
-		print_pad(pad);
-		printf("  \033[1;37mCreates a compressed archive in /roms/backups/ containing:\033[0m\n\n");
-		print_pad(pad);
-		printf("    \033[1;35m*\033[0m  /roms/saves      (In-game battery & memory card saves)\n");
-		print_pad(pad);
-		printf("    \033[1;35m*\033[0m  /roms/states     (RetroArch & DraStic save states)\n");
-		print_pad(pad);
-		printf("    \033[1;35m*\033[0m  /roms/config     (Settings, Favorites, Core Picks, Theme, Splash)\n");
-		print_pad(pad);
-		printf("    \033[1;35m*\033[0m  /roms/playlists  (Recent games history)\n\n");
+			fb_clear(pal.bg);
+			fb_draw_top_bar("Save Backup", "/roms/backups/", &pal,
+			                read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
 
-		print_pad(pad);
-		printf("  \033[1;35mROMS Free Space :\033[0m %s\n", free_str);
-		print_pad(pad);
-		if (bcount > 0) {
-			char sz_str[32];
-			format_bytes(latest_size, sz_str, sizeof(sz_str));
-			printf("  \033[1;35mSaved Backups   :\033[0m %d  (Latest: %.34s, %s)\n\n", bcount, latest_name, sz_str);
-		} else {
-			printf("  \033[1;35mSaved Backups   :\033[0m None yet\n\n");
+			int cx = 22, cy = 68, cw = g_ui.w - 44, ch = 352;
+			fb_draw_rounded_box(cx, cy, cw, ch, 14, pal.bar_bg, true, pal.border, 1);
+
+			fb_draw_text(UI_FONT_ITEM_B, cx + 20, cy + 16, "Creates a compressed .tar.gz archive containing:", pal.txt);
+
+			const char *bullets[4] = {
+				"/roms/saves       In-game battery & memory card saves",
+				"/roms/states      RetroArch & DraStic save states",
+				"/roms/config      Settings, Favorites, Core Picks, Theme, Splash",
+				"/roms/playlists   Recent games history (+ wifi.txt)"
+			};
+			for (int i = 0; i < 4; i++) {
+				int by = cy + 54 + i * 28;
+				fb_draw_rounded_box(cx + 22, by + 6, 6, 6, 3, pal.accent, true, 0, 0);
+				fb_draw_text(UI_FONT_SUB, cx + 38, by, bullets[i], pal.txt_dim);
+			}
+
+			fb_fill_rect(cx + 18, cy + 174, cw - 36, 1, pal.border);
+
+			int x1 = fb_draw_text(UI_FONT_BADGE, cx + 20, cy + 190, "ROMS Free Space:", pal.acc_soft);
+			fb_draw_text(UI_FONT_SUB, x1 + 10, cy + 189, free_str, pal.txt);
+
+			int x2 = fb_draw_text(UI_FONT_BADGE, cx + 20, cy + 218, "Saved Backups:", pal.acc_soft);
+			char binfo[320];
+			if (bcount > 0) {
+				char sz_str[32];
+				format_bytes(latest_size, sz_str, sizeof(sz_str));
+				snprintf(binfo, sizeof(binfo), "%d  (Latest: %.34s, %s)", bcount, latest_name, sz_str);
+			} else {
+				snprintf(binfo, sizeof(binfo), "None yet");
+			}
+			fb_draw_text_ellipsis(UI_FONT_SUB, x2 + 10, cy + 217, cw - (x2 - cx) - 28, binfo, pal.txt);
+
+			/* Status / tip banner inside bottom of card */
+			if (status_msg[0] != '\0') {
+				uint32_t scol = status_ok ? pal.green : pal.red;
+				fb_draw_rounded_box(cx + 18, cy + 262, cw - 36, 68, 10, pal.pill_bg, true, scol, 1);
+				fb_draw_text_ellipsis(UI_FONT_BADGE, cx + 32, cy + 276, cw - 64, status_msg, scol);
+				fb_draw_text(UI_FONT_SUB, cx + 32, cy + 302,
+				             "To restore later, extract this archive into your ROMS root.", pal.txt_dim);
+			} else {
+				fb_draw_rounded_box(cx + 18, cy + 266, cw - 36, 60, 10, pal.pill_bg, true, pal.border, 1);
+				fb_draw_text(UI_FONT_SUB, cx + 32, cy + 278,
+				             "Tip: Back up before updating IndigOS or swapping SD cards.", pal.txt_dim);
+				fb_draw_text(UI_FONT_SUB, cx + 32, cy + 300,
+				             "Restore anytime by extracting the .tar.gz into your ROMS root.", pal.txt_dim);
+			}
+
+			fb_draw_bottom_bar_bg(&pal);
+			int kx = 18;
+			kx = fb_draw_keycap(kx, g_ui.h - 33, "A", "Create Backup Now", &pal);
+			fb_draw_keycap(kx, g_ui.h - 33, "B", "Back", &pal);
+			draw_vol_bri_right(&pal);
+			fb_ui_present();
 		}
-
-		if (status_msg[0] != '\0') {
-			print_pad(pad);
-			printf("  %s%s\033[0m\n\n", status_ok ? "\033[1;32m" : "\033[1;31m", status_msg);
-		} else {
-			print_pad(pad);
-			printf("  \033[0;90mTip: To restore later, unzip the .tar.gz into your ROMS partition root.\033[0m\n\n");
-		}
-
-		print_pad(pad);
-		printf("\033[0;90m--------------------------------------------------------------------------\033[0m\n");
-		print_pad(pad);
-		printf("\033[0;37m               A: Create Backup Now            B: Back                    \033[0m\n");
-		fflush(stdout);
 
 		nav_event_t ev = wait_nav_event(fds, count);
 		if (ev == EV_BACK) {
 			break;
 		} else if (ev == EV_CONFIRM) {
-			print_pad(pad);
-			printf("\n");
-			print_pad(pad);
-			printf("  \033[1;33mCompressing saves & configs to /roms/backups/... Please wait.\033[0m\n");
-			fflush(stdout);
+			if (fb_ui_open()) {
+				ui_palette_t pal = ui_palette_for_theme(current_theme);
+				fb_draw_rounded_box(40, 330, g_ui.w - 80, 68, 10, pal.pill_bg, true, pal.gold, 2);
+				fb_draw_text(UI_FONT_ITEM_B, 58, 350, "Compressing saves & configs... Please wait.", pal.gold);
+				fb_ui_present();
+			}
 
 			mkdir("/roms/backups", 0755);
 
@@ -1121,7 +1458,7 @@ static void run_backup_screen(int fds[MAX_INPUT_FDS], int count)
 			} else {
 				time_t now = time(NULL);
 				struct tm tm_now;
-				localtime_r(&now, &tm_now);
+				gmtime_r(&now, &tm_now);
 				char fname[96];
 				snprintf(fname, sizeof(fname), "indigos-backup-%04d%02d%02d-%02d%02d%02d.tar.gz",
 				         tm_now.tm_year + 1900, tm_now.tm_mon + 1, tm_now.tm_mday,
@@ -1140,13 +1477,11 @@ static void run_backup_screen(int fds[MAX_INPUT_FDS], int count)
 				if (rc == 0 && stat(dest, &st) == 0 && st.st_size > 20) {
 					char sz_str[32];
 					format_bytes((unsigned long long)st.st_size, sz_str, sizeof(sz_str));
-					snprintf(status_msg, sizeof(status_msg),
-					         "Backup saved! %s (%s)", fname, sz_str);
+					snprintf(status_msg, sizeof(status_msg), "Saved: %s (%s)", fname, sz_str);
 					status_ok = true;
 				} else {
 					unlink(dest);
-					snprintf(status_msg, sizeof(status_msg),
-					         "Backup failed! Check free space on /roms.");
+					snprintf(status_msg, sizeof(status_msg), "Backup failed! Check free space on /roms.");
 					status_ok = false;
 				}
 			}
@@ -1161,81 +1496,70 @@ static void show_controls_guide(int fds[MAX_INPUT_FDS], int count)
 
 	drain_inputs(fds, count);
 	while (1) {
-		int pad = center_pad(74);
+		if (fb_ui_open()) {
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			int bat_pct = -1;
+			bool chg = false;
+			read_bat_info(&bat_pct, &chg);
 
-		apply_theme(current_theme);
-		printf("\033[2J\033[H\n");
-		print_pad(pad);
-		printf("\033[1;35m==========================================================================\033[0m\n");
-		print_pad(pad);
-		if (page == 0)
-			printf("\033[1;37m           IndigOS Controls & Hotkeys  (Page 1/2: Cheat Sheet)            \033[0m\n");
-		else
-			printf("\033[1;37m           IndigOS Controls & Hotkeys  (Page 2/2: Custom Splash)          \033[0m\n");
-		print_pad(pad);
-		printf("\033[1;35m==========================================================================\033[0m\n\n");
+			fb_clear(pal.bg);
+			fb_draw_top_bar("Controls & Guide", page == 0 ? "Page 1/2: Hotkeys" : "Page 2/2: Custom Splash",
+			                &pal, read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
 
-		if (page == 0) {
-			print_pad(pad);
-			printf("  \033[1;35mIn-Game RetroArch Hotkeys  (Hold MENU + Button)\033[0m\n");
-			print_pad(pad);
-			printf("    \033[1;37mMENU + X\033[0m         RetroArch Quick Menu    \033[1;37mMENU + R1\033[0m    Save State\n");
-			print_pad(pad);
-			printf("    \033[1;37mMENU + START\033[0m     Quit Back to Launcher   \033[1;37mMENU + L1\033[0m    Load State\n");
-			print_pad(pad);
-			printf("    \033[1;37mMENU + R2\033[0m        Toggle Fast Forward     \033[1;37mMENU + Vol\033[0m   Brightness\n\n");
+			if (page == 0) {
+				/* Card 1: In-Game RetroArch Hotkeys */
+				fb_draw_rounded_box(18, 62, g_ui.w - 36, 118, 12, pal.bar_bg, true, pal.border, 1);
+				fb_draw_text(UI_FONT_BADGE, 32, 71, "IN-GAME RETROARCH HOTKEYS (HOLD MENU + BUTTON)", pal.acc_soft);
+				fb_draw_keycap(32, 95, "MENU+X", "Quick Menu", &pal);
+				fb_draw_keycap(336, 95, "MENU+R1", "Save State", &pal);
+				fb_draw_keycap(32, 123, "MENU+START", "Quit Game", &pal);
+				fb_draw_keycap(336, 123, "MENU+L1", "Load State", &pal);
+				fb_draw_keycap(32, 151, "MENU+R2", "Fast Forward", &pal);
+				fb_draw_keycap(336, 151, "MENU+Vol", "Brightness", &pal);
 
-			print_pad(pad);
-			printf("  \033[1;35mDevice & System Controls\033[0m\n");
-			print_pad(pad);
-			printf("    \033[1;37mVol+ / Vol-\033[0m      Speaker Volume          \033[1;37mPower Tap\033[0m    Sleep / Wake\n");
-			print_pad(pad);
-			printf("    \033[1;37mResume (L/R)\033[0m     Cycle Last 5 Games      \033[1;37mWi-Fi File\033[0m   /roms/wifi.txt\n\n");
+				/* Card 2: System & Game Browser */
+				fb_draw_rounded_box(18, 188, g_ui.w - 36, 148, 12, pal.bar_bg, true, pal.border, 1);
+				fb_draw_text(UI_FONT_BADGE, 32, 197, "DEVICE & GAME BROWSER CONTROLS", pal.acc_soft);
+				fb_draw_keycap(32, 221, "Power Tap", "Sleep / Wake", &pal);
+				fb_draw_keycap(336, 221, "Vol +/-", "Volume", &pal);
+				fb_draw_keycap(32, 249, "A / X", "Play / Pick Core", &pal);
+				fb_draw_keycap(336, 249, "Y", "Favorite (*)", &pal);
+				fb_draw_keycap(32, 277, "SELECT", "Surprise Me!", &pal);
+				fb_draw_keycap(336, 277, "L / R", "Recent Games", &pal);
+				fb_draw_keycap(32, 305, "L1 / R1", "Jump Page", &pal);
+				fb_draw_keycap(336, 305, "MENU+SEL", "Force Quit", &pal);
 
-			print_pad(pad);
-			printf("  \033[1;35mBuilt-In Game Browser Controls\033[0m\n");
-			print_pad(pad);
-			printf("    \033[1;37mA\033[0m                Launch Game             \033[1;37mX\033[0m            Pick Core\n");
-			print_pad(pad);
-			printf("    \033[1;37mY\033[0m                Toggle Favorite (*)     \033[1;37mL1 / R1\033[0m      Jump Page\n\n");
+				/* Card 3: Wi-Fi & SSH */
+				fb_draw_rounded_box(18, 344, g_ui.w - 36, 82, 12, pal.bar_bg, true, pal.border, 1);
+				fb_draw_text(UI_FONT_BADGE, 32, 354, "WIRELESS FILE TRANSFERS (SSH / SFTP)", pal.acc_soft);
+				fb_draw_text(UI_FONT_SUB, 32, 377, "Add Wi-Fi Name + Password to /roms/wifi.txt, then toggle Wi-Fi ON.", pal.txt_dim);
+				fb_draw_text(UI_FONT_SUB, 32, 398, "Connect to root@<IP>  (password: rg35xx)  ->  /roms/", pal.txt);
+			} else {
+				/* Card 1: Custom Splash Steps */
+				fb_draw_rounded_box(18, 66, g_ui.w - 36, 164, 12, pal.bar_bg, true, pal.border, 1);
+				fb_draw_text(UI_FONT_ITEM_B, 32, 78, "How to Use Your Own Custom Boot Splash", pal.acc_soft);
+				fb_draw_text(UI_FONT_SUB, 32, 112, "1. Pick any photo or artwork (640x480 4:3 looks sharpest!).", pal.txt);
+				fb_draw_text(UI_FONT_SUB, 32, 138, "2. Rename the file to lowercase  boot.jpg  (or  boot.png).", pal.txt);
+				fb_draw_text(UI_FONT_SUB, 32, 164, "3. Copy it into  /roms/config/boot.jpg  on your SD card.", pal.txt);
+				fb_draw_text(UI_FONT_SUB, 32, 190, "4. Open Settings -> Boot Splash, pick Custom, press A to preview!", pal.txt);
 
-			print_pad(pad);
-			printf("  \033[1;35mSSH / SFTP Transfer\033[0m\n");
-			print_pad(pad);
-			printf("    Enable Wi-Fi -> connect to \033[1;37mroot@<IP>\033[0m (pass: \033[1;37mrg35xx\033[0m) -> \033[1;37m/roms/\033[0m\n\n");
-		} else {
-			print_pad(pad);
-			printf("  \033[1;35mHow to Use Your Own Custom Boot Splash Image\033[0m\n\n");
-			print_pad(pad);
-			printf("    \033[1;37m1.\033[0m Pick any photo or artwork (\033[1;37m640x480\033[0m 4:3 looks sharpest!).\n");
-			print_pad(pad);
-			printf("    \033[1;37m2.\033[0m Rename the file to \033[1;37mboot.jpg\033[0m (or \033[1;37mboot.png\033[0m) - all lowercase.\n");
-			print_pad(pad);
-			printf("    \033[1;37m3.\033[0m Copy it to \033[1;37m/roms/config/boot.jpg\033[0m on your SD card.\n");
-			print_pad(pad);
-			printf("    \033[1;37m4.\033[0m Open \033[1;37mSettings -> Boot Splash\033[0m, pick \033[1;37mCustom\033[0m, press \033[1;37mA\033[0m to preview!\n\n");
+				/* Card 2: Yellow Disclaimer */
+				fb_draw_rounded_box(18, 242, g_ui.w - 36, 182, 12, ui_rgb(28, 22, 14), true, pal.gold, 2);
+				fb_draw_text(UI_FONT_ITEM_B, 32, 256, "DISCLAIMER - Custom Bootloader / Splash Screens", pal.gold);
+				fb_draw_text(UI_FONT_SUB, 32, 290, "* Keep images reasonably sized (standard JPG/PNG under ~2 MB).", pal.txt);
+				fb_draw_text(UI_FONT_SUB, 32, 316, "* Keep the bottom ~80 px simple so the live loading bar stays easy", pal.txt);
+				fb_draw_text(UI_FONT_SUB, 44, 336, "to read if a disk check or boot message appears.", pal.txt_dim);
+				fb_draw_text(UI_FONT_SUB, 32, 362, "* Missing or invalid images safely fall back to the stock splash.", pal.txt);
+				fb_draw_text(UI_FONT_SUB, 32, 388, "* Custom splash files & extra cores are used at your own discretion.", pal.gold);
+			}
 
-			print_pad(pad);
-			printf("  \033[1;33mDISCLAIMER - Custom Bootloader / Splash Screens:\033[0m\n");
-			print_pad(pad);
-			printf("    \033[1;33m*\033[0m Keep images reasonably sized (standard JPG/PNG under ~2 MB).\n");
-			print_pad(pad);
-			printf("    \033[1;33m*\033[0m Keep the bottom ~80 px simple so the live loading bar stays\n");
-			print_pad(pad);
-			printf("      readable if a disk check or boot error ever appears.\n");
-			print_pad(pad);
-			printf("    \033[1;33m*\033[0m Missing or invalid files safely fall back to the stock splash.\n");
-			print_pad(pad);
-			printf("    \033[1;33m*\033[0m Custom splash images & extra downloaded cores are user-supplied\n");
-			print_pad(pad);
-			printf("      and used at your own discretion. Always back up saves first!\n\n");
+			fb_draw_bottom_bar_bg(&pal);
+			int kx = 18;
+			kx = fb_draw_keycap(kx, g_ui.h - 33, "L/R", "Switch Page (1/2 <-> 2/2)", &pal);
+			fb_draw_keycap(kx, g_ui.h - 33, "B", "Back", &pal);
+			draw_vol_bri_right(&pal);
+			fb_ui_present();
 		}
-
-		print_pad(pad);
-		printf("\033[0;90m--------------------------------------------------------------------------\033[0m\n");
-		print_pad(pad);
-		printf("\033[0;37m          Left/Right: Switch Page  (1/2 <-> 2/2)        B: Back           \033[0m\n");
-		fflush(stdout);
 
 		nav_event_t ev = wait_nav_event(fds, count);
 		if (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_L || ev == EV_R) {
@@ -1323,6 +1647,7 @@ static bool apply_system_clock(time_t epoch)
 
 static void run_clock_screen(int fds[MAX_INPUT_FDS], int count)
 {
+	minigames_try_unlock(fds, count, MG_2048);
 	time_t now = time(NULL);
 	struct tm tmv;
 	gmtime_r(&now, &tmv);
@@ -1357,72 +1682,109 @@ static void run_clock_screen(int fds[MAX_INPUT_FDS], int count)
 		struct tm cur_tm;
 		gmtime_r(&cur, &cur_tm);
 
-		int pad = center_pad(74);
-		apply_theme(current_theme);
-		printf("\033[2J\033[H\n");
-		print_pad(pad);
-		printf("\033[1;35m==========================================================================\033[0m\n");
-		print_pad(pad);
-		printf("\033[1;37m                   IndigOS Date & Time  (Custom RTC)                      \033[0m\n");
-		print_pad(pad);
-		printf("\033[1;35m==========================================================================\033[0m\n\n");
+		if (fb_ui_open()) {
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			int bat_pct = -1;
+			bool chg = false;
+			read_bat_info(&bat_pct, &chg);
 
-		print_pad(pad);
-		printf("  \033[1;35mCurrent System Clock :\033[0m %04d-%02d-%02d   %02d:%02d:%02d\n\n",
-		       cur_tm.tm_year + 1900, cur_tm.tm_mon + 1, cur_tm.tm_mday,
-		       cur_tm.tm_hour, cur_tm.tm_min, cur_tm.tm_sec);
+			fb_clear(pal.bg);
+			fb_draw_top_bar("Date & Time", "Custom RTC", &pal,
+			                read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
 
-		print_pad(pad);
-		printf("  \033[0;37mSet Custom Date / Time (Left/Right: Field, Up/Down: Change):\033[0m\n\n");
+			int cx = 20, cy = 68, cw = g_ui.w - 40, ch = 354;
+			fb_draw_rounded_box(cx, cy, cw, ch, 14, pal.bar_bg, true, pal.border, 1);
 
-		char f_yr[16], f_mo[16], f_dy[16], f_hr[16], f_mn[16], f_tz[24];
-		snprintf(f_yr, sizeof(f_yr), "%04d", year);
-		snprintf(f_mo, sizeof(f_mo), "%02d", mon);
-		snprintf(f_dy, sizeof(f_dy), "%02d", day);
-		snprintf(f_hr, sizeof(f_hr), "%02d", hour);
-		snprintf(f_mn, sizeof(f_mn), "%02d", min);
-		snprintf(f_tz, sizeof(f_tz), "UTC%+d", tz_off);
+			char cur_str[64];
+			bool is_12h = fb_ui_get_clock_12h();
+			if (is_12h) {
+				int ch12 = cur_tm.tm_hour % 12;
+				if (ch12 == 0) ch12 = 12;
+				snprintf(cur_str, sizeof(cur_str), "%04d-%02d-%02d  %d:%02d:%02d %s",
+				         cur_tm.tm_year + 1900, cur_tm.tm_mon + 1, cur_tm.tm_mday,
+				         ch12, cur_tm.tm_min, cur_tm.tm_sec,
+				         (cur_tm.tm_hour >= 12) ? "PM" : "AM");
+			} else {
+				snprintf(cur_str, sizeof(cur_str), "%04d-%02d-%02d   %02d:%02d:%02d",
+				         cur_tm.tm_year + 1900, cur_tm.tm_mon + 1, cur_tm.tm_mday,
+				         cur_tm.tm_hour, cur_tm.tm_min, cur_tm.tm_sec);
+			}
+			int lx = fb_draw_text(UI_FONT_BADGE, cx + 22, cy + 20, "CLOCK:", pal.acc_soft);
+			fb_draw_text(UI_FONT_ITEM_B, lx + 12, cy + 16, cur_str, pal.txt);
 
-		print_pad(pad);
-		printf("     Year    Mon   Day       Hr    Min        Wi-Fi Offset\n");
-		print_pad(pad);
-		printf("    ");
-		printf(field == 0 ? "\033[1;37;45m %s \033[0m" : " %s ", f_yr);
-		printf(" - ");
-		printf(field == 1 ? "\033[1;37;45m %s \033[0m" : " %s ", f_mo);
-		printf(" - ");
-		printf(field == 2 ? "\033[1;37;45m %s \033[0m" : " %s ", f_dy);
-		printf("     ");
-		printf(field == 3 ? "\033[1;37;45m %s \033[0m" : " %s ", f_hr);
-		printf(" : ");
-		printf(field == 4 ? "\033[1;37;45m %s \033[0m" : " %s ", f_mn);
-		printf("       ");
-		printf(field == 5 ? "\033[1;37;45m %-6s \033[0m" : " %-6s ", f_tz);
-		printf("\n\n\n");
+			/* Format badge (12-Hour / 24-Hour) on top-right of card */
+			const char *fmt_lbl = is_12h ? "12-Hour" : "24-Hour";
+			int fw = fb_measure_text(UI_FONT_BADGE, fmt_lbl) + 20;
+			int fx = cx + cw - 20 - fw;
+			fb_draw_rounded_box(fx, cy + 15, fw, 26, 10, pal.pill_bg, true, pal.accent, 1);
+			fb_draw_text(UI_FONT_BADGE, fx + 10, cy + 20, fmt_lbl, pal.acc_soft);
 
-		print_pad(pad);
-		printf("  \033[0;90m* Press A to save your custom clock to Linux + hardware RTC.\033[0m\n");
-		print_pad(pad);
-		printf("  \033[0;90m* Wi-Fi NEVER overwrites your clock automatically - press X anytime\033[0m\n");
-		print_pad(pad);
-		printf("  \033[0;90m  to snap back to real internet time using your Wi-Fi UTC Offset.\033[0m\n\n");
+			fb_fill_rect(cx + 18, cy + 54, cw - 36, 1, pal.border);
+			fb_draw_text(UI_FONT_SUB, cx + 22, cy + 68, "Left/Right: Select Field   |   Up/Down: Change   |   L1/R1: Jump 5", pal.txt_dim);
 
-		if (status_msg[0] != '\0') {
-			print_pad(pad);
-			printf("  %s%s\033[0m\n\n", status_ok ? "\033[1;32m" : "\033[1;31m", status_msg);
-		} else {
-			printf("\n\n");
+			const char *labels[6] = { "Year", "Mon", "Day", "Hour", "Min", "Wi-Fi TZ" };
+			char vals[6][16];
+			snprintf(vals[0], 16, "%04d", year);
+			snprintf(vals[1], 16, "%02d", mon);
+			snprintf(vals[2], 16, "%02d", day);
+			if (is_12h) {
+				int h12 = hour % 12;
+				if (h12 == 0) h12 = 12;
+				snprintf(vals[3], 16, "%d %s", h12, (hour >= 12) ? "PM" : "AM");
+			} else {
+				snprintf(vals[3], 16, "%02d", hour);
+			}
+			snprintf(vals[4], 16, "%02d", min);
+			snprintf(vals[5], 16, "UTC%+d", tz_off);
+
+			int bx[6] = { cx + 22, cx + 114, cx + 184, cx + 258, cx + 358, cx + 432 };
+			int bw[6] = { 78, 56, 56, 86, 58, 146 };
+			int by = cy + 118;
+			for (int i = 0; i < 6; i++) {
+				int lw = fb_measure_text(UI_FONT_BADGE, labels[i]);
+				fb_draw_text(UI_FONT_BADGE, bx[i] + (bw[i] - lw) / 2, by - 22,
+				             labels[i], (i == field) ? pal.acc_soft : pal.txt_dim);
+				fb_draw_rounded_box(bx[i], by, bw[i], 48, 10,
+				                    (i == field) ? pal.row_hov : pal.pill_bg, true,
+				                    (i == field) ? pal.accent : pal.border, (i == field) ? 2 : 1);
+				int vw = fb_measure_text(UI_FONT_ITEM_B, vals[i]);
+				fb_draw_text(UI_FONT_ITEM_B, bx[i] + (bw[i] - vw) / 2, by + 13, vals[i], pal.txt);
+			}
+			fb_draw_text(UI_FONT_ITEM_B, cx + 104, by + 13, "-", pal.txt_dim);
+			fb_draw_text(UI_FONT_ITEM_B, cx + 174, by + 13, "-", pal.txt_dim);
+			fb_draw_text(UI_FONT_ITEM_B, cx + 348, by + 13, ":", pal.txt_dim);
+
+			fb_draw_text(UI_FONT_SUB, cx + 22, cy + 188, "* Press A to save your custom clock to Linux + hardware RTC.", pal.txt_dim);
+			fb_draw_text(UI_FONT_SUB, cx + 22, cy + 212, "* Wi-Fi NEVER overwrites your clock automatically - press X anytime", pal.txt_dim);
+			fb_draw_text(UI_FONT_SUB, cx + 34, cy + 234, "to snap back to real internet time using your Wi-Fi TZ offset.", pal.txt_dim);
+
+			if (status_msg[0] != '\0') {
+				uint32_t scol = status_ok ? pal.green : pal.red;
+				fb_draw_rounded_box(cx + 18, cy + 276, cw - 36, 54, 10, pal.pill_bg, true, scol, 1);
+				fb_draw_text_ellipsis(UI_FONT_BADGE, cx + 32, cy + 294, cw - 64, status_msg, scol);
+			}
+
+			fb_draw_bottom_bar_bg(&pal);
+			int kx = 18;
+			kx = fb_draw_keycap(kx, g_ui.h - 33, "A", "Save", &pal);
+			kx = fb_draw_keycap(kx, g_ui.h - 33, "X", "Sync Wi-Fi", &pal);
+			kx = fb_draw_keycap(kx, g_ui.h - 33, "Y", "12h/24h", &pal);
+			fb_draw_keycap(kx, g_ui.h - 33, "B", "Back", &pal);
+			draw_vol_bri_right(&pal);
+			fb_ui_present();
 		}
-
-		print_pad(pad);
-		printf("\033[0;90m--------------------------------------------------------------------------\033[0m\n");
-		print_pad(pad);
-		printf("\033[0;37m       A: Apply & Save       X: Sync via Wi-Fi (NTP)       B: Back        \033[0m\n");
-		fflush(stdout);
 
 		nav_event_t ev = wait_nav_event(fds, count);
 		if (ev == EV_BACK) {
 			break;
+		} else if (ev == EV_Y) {
+			bool next_12h = !fb_ui_get_clock_12h();
+			fb_ui_set_clock_12h(next_12h);
+			write_text_file("/roms/config/clock_12h", next_12h ? "1\n" : "0\n");
+			sync();
+			snprintf(status_msg, sizeof(status_msg),
+			         next_12h ? "Clock format set to 12-Hour (AM/PM)." : "Clock format set to 24-Hour.");
+			status_ok = true;
 		} else if (ev == EV_LEFT) {
 			field = (field + 5) % 6;
 		} else if (ev == EV_RIGHT) {
@@ -1477,11 +1839,12 @@ static void run_clock_screen(int fds[MAX_INPUT_FDS], int count)
 				status_ok = false;
 			}
 		} else if (ev == EV_X) {
-			print_pad(pad);
-			printf("\n");
-			print_pad(pad);
-			printf("  \033[1;33mQuerying internet time (pool.ntp.org)...\033[0m\n");
-			fflush(stdout);
+			if (fb_ui_open()) {
+				ui_palette_t pal = ui_palette_for_theme(current_theme);
+				fb_draw_rounded_box(38, 344, g_ui.w - 76, 54, 10, pal.pill_bg, true, pal.gold, 2);
+				fb_draw_text(UI_FONT_BADGE, 54, 362, "Querying internet time (pool.ntp.org)...", pal.gold);
+				fb_ui_present();
+			}
 
 			char obuf[16];
 			snprintf(obuf, sizeof(obuf), "%d\n", tz_off);
@@ -1518,94 +1881,135 @@ static void run_clock_screen(int fds[MAX_INPUT_FDS], int count)
 
 static void run_settings_menu(int fds[MAX_INPUT_FDS], int count)
 {
+	minigames_try_unlock(fds, count, MG_SNAKE);
 	int sel = 0;
-	const int item_count = 11;
+	const int item_count = 14;
+	const int vis = 8;
 	bool dirty = false;
 
 	drain_inputs(fds, count);
 	while (1) {
+		char blg_buf[16] = "";
+		read_first_line("/roms/config/boot_last_game", blg_buf, sizeof(blg_buf));
+		bool boot_last = (blg_buf[0] == '1');
+		bool auto_state = read_retroarch_bool("savestate_auto_save") &&
+		                  read_retroarch_bool("savestate_auto_load");
 		bool debug_on = (access("/roms/debug", F_OK) == 0);
 		bool ram_on = read_retroarch_bool("memory_show");
-		int pad = center_pad(74);
 
 		time_t now_t = time(NULL);
 		struct tm now_tm;
 		gmtime_r(&now_t, &now_tm);
 
-		apply_theme(current_theme);
-		printf("\033[2J\033[H\n");
-		print_pad(pad);
-		printf("\033[1;35m==========================================================================\033[0m\n");
-		print_pad(pad);
-		printf("\033[1;37m                   IndigOS Settings, Themes & System                      \033[0m\n");
-		print_pad(pad);
-		printf("\033[1;35m==========================================================================\033[0m\n\n");
+		if (fb_ui_open()) {
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			int bat_pct = -1;
+			bool chg = false;
+			read_bat_info(&bat_pct, &chg);
 
-		char line0[96];
-		char line1[96];
-		char line2[96];
-		char line3[96];
-		char line4[96];
-		char line5[96];
-		snprintf(line0, sizeof(line0), "Accent Theme     : < %s >", THEMES[current_theme].name);
-		snprintf(line1, sizeof(line1), "Boot Splash      : < %.38s >", SPLASHES[current_splash].name);
-		snprintf(line2, sizeof(line2), "CPU Profile      : < %s >", CPU_PROFILES[current_cpu_profile].name);
-		snprintf(line3, sizeof(line3), "Date & Time      : %04d-%02d-%02d  %02d:%02d  (A: Edit / Wi-Fi Sync)",
-		         now_tm.tm_year + 1900, now_tm.tm_mon + 1, now_tm.tm_mday,
-		         now_tm.tm_hour, now_tm.tm_min);
-		if (sel == 4)
-			snprintf(line4, sizeof(line4), "Debug Logging    : [%s]", debug_on ? "ON" : "OFF");
-		else
-			snprintf(line4, sizeof(line4), "Debug Logging    : %s[%s]\033[0m",
-			         debug_on ? "\033[1;32m" : "\033[1;31m",
-			         debug_on ? "ON" : "OFF");
+			fb_clear(pal.bg);
+			fb_draw_top_bar("Settings & System", THEMES[current_theme].name, &pal,
+			                ram_on, read_ram_used_mb(), bat_pct, chg);
 
-		if (sel == 5)
-			snprintf(line5, sizeof(line5), "Live RAM Overlay : [%s]", ram_on ? "ON" : "OFF");
-		else
-			snprintf(line5, sizeof(line5), "Live RAM Overlay : %s[%s]\033[0m",
-			         ram_on ? "\033[1;32m" : "\033[1;31m",
-			         ram_on ? "ON" : "OFF");
+			const char *titles[14] = {
+				"Accent Theme",
+				"Text Size",
+				"Boot Splash",
+				"CPU Profile",
+				"Boot to Last Game",
+				"Auto Save & Load State",
+				"Date & Time",
+				"Debug Logging",
+				"Live RAM Overlay",
+				"Backup Saves & Configs",
+				"Controls & Custom Splash Guide",
+				"System Info",
+				"Button & Stick Tester",
+				"Back to Launcher"
+			};
+			char subs[14][64];
+			char badges[14][48];
+			int tones[14];
+			memset(subs, 0, sizeof(subs));
+			memset(badges, 0, sizeof(badges));
+			memset(tones, 0, sizeof(tones));
 
-		const char *items[11] = {
-			line0,
-			line1,
-			line2,
-			line3,
-			line4,
-			line5,
-			"Backup Saves & Configs  (/roms/backups/)",
-			"Controls & Custom Splash Guide",
-			"System Info  (Hardware & Cores)",
-			"Button & Stick Tester",
-			"Back to Launcher"
-		};
+			snprintf(subs[0], 64, "Syncs Launcher & RetroArch");
+			snprintf(badges[0], 48, "< %s >", THEMES[current_theme].name);
+			tones[0] = 1;
+			snprintf(subs[1], 64, "Menu & label font size");
+			snprintf(badges[1], 48, "< %s >", UI_SCALES[current_ui_scale].name);
+			tones[1] = 1;
+			snprintf(subs[2], 64, "Press A to preview");
+			snprintf(badges[2], 48, "< %.22s >", SPLASHES[current_splash].name);
+			tones[2] = 1;
+			snprintf(badges[3], 48, "< %s >",
+			         current_cpu_profile == 0 ? "Battery 1.0GHz" :
+			         (current_cpu_profile == 2 ? "Turbo 1.51GHz" : "Balanced 1.42GHz"));
+			tones[3] = 1;
+			snprintf(subs[4], 64, "Hold B on boot to skip");
+			snprintf(badges[4], 48, "%s", boot_last ? "ON" : "OFF");
+			tones[4] = boot_last ? 2 : 0;
+			snprintf(subs[5], 64, "Auto-save on quit, load on launch");
+			snprintf(badges[5], 48, "%s", auto_state ? "ON" : "OFF");
+			tones[5] = auto_state ? 2 : 0;
+			snprintf(subs[6], 64, "Custom RTC, 12h/24h & Wi-Fi Sync");
+			if (fb_ui_get_clock_12h()) {
+				int sh12 = now_tm.tm_hour % 12;
+				if (sh12 == 0) sh12 = 12;
+				snprintf(badges[6], 48, "%04d-%02d-%02d %d:%02d %s",
+				         now_tm.tm_year + 1900, now_tm.tm_mon + 1, now_tm.tm_mday,
+				         sh12, now_tm.tm_min, (now_tm.tm_hour >= 12) ? "PM" : "AM");
+			} else {
+				snprintf(badges[6], 48, "%04d-%02d-%02d %02d:%02d",
+				         now_tm.tm_year + 1900, now_tm.tm_mon + 1, now_tm.tm_mday,
+				         now_tm.tm_hour, now_tm.tm_min);
+			}
+			tones[6] = 1;
+			snprintf(subs[7], 64, "Save RetroArch debug logs");
+			snprintf(badges[7], 48, "%s", debug_on ? "ON" : "OFF");
+			tones[7] = debug_on ? 2 : 0;
+			snprintf(subs[8], 64, "Show live RAM in menu & games");
+			snprintf(badges[8], 48, "%s", ram_on ? "ON" : "OFF");
+			tones[8] = ram_on ? 2 : 0;
+			snprintf(subs[9], 64, "Compress to /roms/backups/");
+			snprintf(subs[10], 64, "Hotkeys & boot.jpg instructions");
+			snprintf(subs[11], 64, "Hardware stats & 18 cores");
+			snprintf(subs[12], 64, "Live buttons & analog sticks");
 
-		for (int i = 0; i < item_count; i++) {
-			if (i == 6)
-				printf("\n");
-			print_pad(pad);
-			if (i == sel)
-				printf("  \033[1;37;45m > %-66s \033[0m\n", items[i]);
-			else
-				printf("     %s\n", items[i]);
+			int start = (sel >= vis) ? sel - (vis - 1) : 0;
+			int end = (start + vis < item_count) ? start + vis : item_count;
+			int y0 = 64, row_h = 44;
+			for (int i = start; i < end; i++) {
+				fb_draw_menu_row(y0 + (i - start) * (row_h + 2), row_h, (i == sel),
+				                 titles[i], subs[i], badges[i], tones[i], false, &pal);
+			}
+
+			fb_draw_bottom_bar_bg(&pal);
+			int kx = 18;
+			if (sel == 2) {
+				kx = fb_draw_keycap(kx, g_ui.h - 33, "L/R", "Switch", &pal);
+				kx = fb_draw_keycap(kx, g_ui.h - 33, "A", "Preview", &pal);
+			} else if (sel == 0 || sel == 1 || sel == 3 || sel == 4 ||
+			           sel == 5 || sel == 7 || sel == 8) {
+				kx = fb_draw_keycap(kx, g_ui.h - 33, "L/R", "Change", &pal);
+			} else {
+				kx = fb_draw_keycap(kx, g_ui.h - 33, "A", "Open", &pal);
+			}
+			fb_draw_keycap(kx, g_ui.h - 33, "B", "Back", &pal);
+			draw_vol_bri_right(&pal);
+			fb_ui_present();
 		}
-
-		printf("\n");
-		print_pad(pad);
-		printf("\033[0;90m--------------------------------------------------------------------------\033[0m\n");
-		print_pad(pad);
-		if (sel == 1)
-			printf("\033[0;37m       Left/Right: Switch Splash       A: Fullscreen Preview    B: Back   \033[0m\n");
-		else
-			printf("\033[0;37m            Left/Right or A: Select          B: Back to Launcher          \033[0m\n");
-		fflush(stdout);
 
 		nav_event_t ev = wait_nav_event(fds, count);
 		if (ev == EV_UP) {
 			sel = (sel + item_count - 1) % item_count;
 		} else if (ev == EV_DOWN) {
 			sel = (sel + 1) % item_count;
+		} else if (ev == EV_L) {
+			sel = 0;
+		} else if (ev == EV_R) {
+			sel = item_count - 1;
 		} else if (ev == EV_BACK) {
 			break;
 		} else if (sel == 0 && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
@@ -1617,8 +2021,22 @@ static void run_settings_menu(int fds[MAX_INPUT_FDS], int count)
 			snprintf(tbuf, sizeof(tbuf), "%s\n", THEMES[current_theme].id);
 			write_text_file("/roms/config/theme", tbuf);
 			write_text_file("/etc/indigos-theme", tbuf);
+			/* Auto-sync RetroArch Ozone theme to match (14..19 = IndigOS Indigo..Monochrome) */
+			char obuf[16];
+			snprintf(obuf, sizeof(obuf), "%d", 14 + current_theme);
+			set_retroarch_str("ozone_menu_color_theme", obuf);
 			dirty = true;
-		} else if (sel == 1 && (ev == EV_LEFT || ev == EV_RIGHT)) {
+		} else if (sel == 1 && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
+			if (ev == EV_LEFT)
+				current_ui_scale = (current_ui_scale + UI_SCALE_COUNT - 1) % UI_SCALE_COUNT;
+			else
+				current_ui_scale = (current_ui_scale + 1) % UI_SCALE_COUNT;
+			fb_ui_set_font_preset(current_ui_scale);
+			char ubuf[32];
+			snprintf(ubuf, sizeof(ubuf), "%s\n", UI_SCALES[current_ui_scale].id);
+			write_text_file("/roms/config/ui_scale", ubuf);
+			dirty = true;
+		} else if (sel == 2 && (ev == EV_LEFT || ev == EV_RIGHT)) {
 			if (ev == EV_LEFT)
 				current_splash = (current_splash + SPLASH_COUNT - 1) % SPLASH_COUNT;
 			else
@@ -1628,10 +2046,10 @@ static void run_settings_menu(int fds[MAX_INPUT_FDS], int count)
 			write_text_file("/roms/config/splash", sbuf);
 			write_text_file("/etc/indigos-splash", sbuf);
 			dirty = true;
-		} else if (sel == 1 && ev == EV_CONFIRM) {
+		} else if (sel == 2 && ev == EV_CONFIRM) {
 			preview_current_splash(fds, count);
 			drain_inputs(fds, count);
-		} else if (sel == 2 && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
+		} else if (sel == 3 && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
 			if (ev == EV_LEFT)
 				current_cpu_profile = (current_cpu_profile + CPU_PROFILE_COUNT - 1) % CPU_PROFILE_COUNT;
 			else
@@ -1641,32 +2059,40 @@ static void run_settings_menu(int fds[MAX_INPUT_FDS], int count)
 			snprintf(cbuf, sizeof(cbuf), "%s\n", CPU_PROFILES[current_cpu_profile].id);
 			write_text_file("/roms/config/cpu_profile", cbuf);
 			dirty = true;
-		} else if (sel == 3 && ev == EV_CONFIRM) {
+		} else if (sel == 4 && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
+			mkdir("/roms/config", 0755);
+			write_text_file("/roms/config/boot_last_game", boot_last ? "0\n" : "1\n");
+			dirty = true;
+		} else if (sel == 5 && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
+			set_retroarch_bool("savestate_auto_save", !auto_state);
+			set_retroarch_bool("savestate_auto_load", !auto_state);
+			dirty = true;
+		} else if (sel == 6 && ev == EV_CONFIRM) {
 			run_clock_screen(fds, count);
 			drain_inputs(fds, count);
-		} else if (sel == 4 && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
+		} else if (sel == 7 && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
 			if (debug_on)
 				unlink("/roms/debug");
 			else
 				write_text_file("/roms/debug", "1\n");
 			dirty = true;
-		} else if (sel == 5 && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
+		} else if (sel == 8 && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
 			set_retroarch_bool("memory_show", !ram_on);
 			set_retroarch_bool("menu_enable_widgets", !ram_on);
 			dirty = true;
-		} else if (sel == 6 && ev == EV_CONFIRM) {
+		} else if (sel == 9 && ev == EV_CONFIRM) {
 			run_backup_screen(fds, count);
 			drain_inputs(fds, count);
-		} else if (sel == 7 && ev == EV_CONFIRM) {
+		} else if (sel == 10 && ev == EV_CONFIRM) {
 			show_controls_guide(fds, count);
 			drain_inputs(fds, count);
-		} else if (sel == 8 && ev == EV_CONFIRM) {
+		} else if (sel == 11 && ev == EV_CONFIRM) {
 			show_sysinfo(fds, count);
 			drain_inputs(fds, count);
-		} else if (sel == 9 && ev == EV_CONFIRM) {
+		} else if (sel == 12 && ev == EV_CONFIRM) {
 			run_input_test(fds, count);
 			drain_inputs(fds, count);
-		} else if (sel == 10 && ev == EV_CONFIRM) {
+		} else if (sel == 13 && ev == EV_CONFIRM) {
 			break;
 		}
 	}
@@ -1675,9 +2101,22 @@ static void run_settings_menu(int fds[MAX_INPUT_FDS], int count)
 		sync();
 }
 
+static void draw_stat_bar(int x, int y, int w, const char *label, const char *val_str,
+                          int pct, uint32_t fill_col, const ui_palette_t *pal)
+{
+	if (pct < 0) pct = 0;
+	if (pct > 100) pct = 100;
+	fb_draw_text(UI_FONT_BADGE, x, y, label, pal->txt);
+	int vw = fb_measure_text(UI_FONT_BADGE, val_str);
+	fb_draw_text(UI_FONT_BADGE, x + w - vw, y, val_str, pal->txt_dim);
+	fb_draw_rounded_box(x, y + 20, w, 12, 6, pal->pill_bg, true, pal->border, 1);
+	int fw = ((w - 4) * pct) / 100;
+	if (fw > 0)
+		fb_draw_rounded_box(x + 2, y + 22, fw < 8 ? 8 : fw, 8, 4, fill_col, true, 0, 0);
+}
+
 static void show_sysinfo(int fds[MAX_INPUT_FDS], int count)
 {
-	/* Collect installed libretro cores once for Page 2 */
 	char *cores[128];
 	int ncores = 0;
 	DIR *d = opendir("/usr/lib/libretro");
@@ -1706,149 +2145,195 @@ static void show_sysinfo(int fds[MAX_INPUT_FDS], int count)
 		}
 	}
 
-	int page = 0; /* 0 = Hardware & Storage, 1 = Installed Cores */
+	int page = 0;
 	int scroll = 0;
-	const int visible_rows = 15;
+	const int visible_rows = 8;
 
 	drain_inputs(fds, count);
 	while (1) {
-		int pad = center_pad(74);
-		apply_theme(current_theme);
-		printf("\033[2J\033[H\n");
+		if (fb_ui_open()) {
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			int bat_pct = -1;
+			bool chg = false;
+			read_bat_info(&bat_pct, &chg);
 
-		if (page == 0) {
-			print_pad(pad);
-			printf("\033[1;35m==========================================================================\033[0m\n");
-			print_pad(pad);
-			printf("\033[1;37m               IndigOS System Info  (Page 1/2: Hardware)                  \033[0m\n");
-			print_pad(pad);
-			printf("\033[1;35m==========================================================================\033[0m\n\n");
+			fb_clear(pal.bg);
+			if (page == 0) {
+				fb_draw_top_bar("System Info", "IndigOS " INDIGOS_VERSION, &pal,
+				                read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
 
-			struct utsname un;
-			if (uname(&un) == 0) {
-				print_pad(pad);
-				printf("\033[1;35mKernel  :\033[0m %s %s (%s)\n", un.sysname, un.release, un.machine);
-			}
+				/* Hardware Card */
+				fb_draw_rounded_box(18, 66, g_ui.w - 36, 148, 12, pal.bar_bg, true, pal.border, 1);
 
-			char freq_buf[32] = "", gov_buf[32] = "";
-			read_first_line("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", freq_buf, sizeof(freq_buf));
-			read_first_line("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", gov_buf, sizeof(gov_buf));
-			int mhz = (freq_buf[0] != '\0') ? atoi(freq_buf) / 1000 : 0;
+				struct utsname un;
+				char kbuf[256] = "Linux";
+				if (uname(&un) == 0)
+					snprintf(kbuf, sizeof(kbuf), "%s %s (%s)", un.sysname, un.release, un.machine);
 
-			char temp_buf[32] = "";
-			read_first_line("/sys/class/thermal/thermal_zone0/temp", temp_buf, sizeof(temp_buf));
-			double temp_c = (temp_buf[0] != '\0') ? (atof(temp_buf) / 1000.0) : 0.0;
+				char freq_buf[32] = "", gov_buf[32] = "";
+				read_first_line("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", freq_buf, sizeof(freq_buf));
+				read_first_line("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", gov_buf, sizeof(gov_buf));
+				int mhz = (freq_buf[0] != '\0') ? atoi(freq_buf) / 1000 : 0;
 
-			print_pad(pad);
-			printf("\033[1;35mCPU     :\033[0m %d MHz (%s)   \033[1;35mSoC Temp:\033[0m %.1f C\n",
-			       mhz, gov_buf[0] ? gov_buf : "?", temp_c);
+				char temp_buf[32] = "";
+				read_first_line("/sys/class/thermal/thermal_zone0/temp", temp_buf, sizeof(temp_buf));
+				double temp_c = (temp_buf[0] != '\0') ? (atof(temp_buf) / 1000.0) : 0.0;
 
-			char b_cap[16] = "", b_stat[24] = "", b_volt[24] = "";
-			read_first_line("/sys/class/power_supply/battery/capacity", b_cap, sizeof(b_cap));
-			if (b_cap[0] == '\0')
-				read_first_line("/sys/class/power_supply/axp20x-battery/capacity", b_cap, sizeof(b_cap));
-			read_first_line("/sys/class/power_supply/battery/status", b_stat, sizeof(b_stat));
-			if (b_stat[0] == '\0')
-				read_first_line("/sys/class/power_supply/axp20x-battery/status", b_stat, sizeof(b_stat));
-			read_first_line("/sys/class/power_supply/battery/voltage_now", b_volt, sizeof(b_volt));
-			if (b_volt[0] == '\0')
-				read_first_line("/sys/class/power_supply/axp20x-battery/voltage_now", b_volt, sizeof(b_volt));
-			double volts = (b_volt[0] != '\0') ? (atof(b_volt) / 1000000.0) : 0.0;
+				char b_stat[24] = "", b_volt[24] = "";
+				read_first_line("/sys/class/power_supply/battery/status", b_stat, sizeof(b_stat));
+				if (b_stat[0] == '\0')
+					read_first_line("/sys/class/power_supply/axp20x-battery/status", b_stat, sizeof(b_stat));
+				read_first_line("/sys/class/power_supply/battery/voltage_now", b_volt, sizeof(b_volt));
+				if (b_volt[0] == '\0')
+					read_first_line("/sys/class/power_supply/axp20x-battery/voltage_now", b_volt, sizeof(b_volt));
+				double volts = (b_volt[0] != '\0') ? (atof(b_volt) / 1000000.0) : 0.0;
 
-			print_pad(pad);
-			printf("\033[1;35mBattery :\033[0m %s%% (%s)   \033[1;35mVoltage :\033[0m %.2f V\n",
-			       b_cap[0] ? b_cap : "--", b_stat[0] ? b_stat : "?", volts);
-
-			char ip_buf[32] = "";
-			FILE *ipf = popen("/usr/bin/rg35xx-wifi status", "r");
-			if (ipf) {
-				if (fgets(ip_buf, sizeof(ip_buf), ipf)) {
-					size_t n = strlen(ip_buf);
-					while (n > 0 && (ip_buf[n - 1] == '\n' || ip_buf[n - 1] == '\r'))
-						ip_buf[--n] = '\0';
+				char ip_buf[32] = "OFF";
+				FILE *ipf = popen("/usr/bin/rg35xx-wifi status", "r");
+				if (ipf) {
+					if (fgets(ip_buf, sizeof(ip_buf), ipf)) {
+						size_t n = strlen(ip_buf);
+						while (n > 0 && (ip_buf[n - 1] == '\n' || ip_buf[n - 1] == '\r'))
+							ip_buf[--n] = '\0';
+					}
+					pclose(ipf);
 				}
-				pclose(ipf);
-			}
-			print_pad(pad);
-			printf("\033[1;35mWi-Fi   :\033[0m %s   \033[1;35mTheme:\033[0m %s\n\n",
-			       ip_buf[0] ? ip_buf : "OFF", THEMES[current_theme].name);
 
-			print_pad(pad);
-			printf("\033[1;35mMemory & Swap (MB):\033[0m\n");
-			print_pad(pad);
-			printf("  %-8s %7s %7s %7s %8s %8s\n", "Type", "Total", "Used", "Free", "Cache", "Avail");
-			run_cmd_indented(
-				"free -m | awk '/^Mem:/ {printf \"  %-8s %7s %7s %7s %8s %8s\\n\", \"RAM\", $2, $3, $4, $6, $7}'",
-				pad);
-			run_cmd_indented(
-				"free -m | awk '/^Swap:/ {printf \"  %-8s %7s %7s %7s %8s %8s\\n\", \"Swap\", $2, $3, $4, \"-\", \"-\"}'",
-				pad);
+				char line_cpu[96], line_bat[96], line_net[96];
+				snprintf(line_cpu, sizeof(line_cpu), "%d MHz (%s)   |   SoC Temp: %.1f C",
+				         mhz, gov_buf[0] ? gov_buf : "?", temp_c);
+				snprintf(line_bat, sizeof(line_bat), "%d%% (%s)   |   Voltage: %.2f V",
+				         bat_pct >= 0 ? bat_pct : 0, b_stat[0] ? b_stat : "?", volts);
+				snprintf(line_net, sizeof(line_net), "%s   |   Theme: %s",
+				         ip_buf[0] ? ip_buf : "OFF", THEMES[current_theme].name);
 
-			printf("\n");
-			print_pad(pad);
-			printf("\033[1;35mStorage:\033[0m\n");
-			run_cmd_indented("df -h / /roms 2>/dev/null", pad);
+				int lx = 34;
+				fb_draw_text(UI_FONT_BADGE, lx, 76, "OS:", pal.acc_soft);
+				fb_draw_text_ellipsis(UI_FONT_SUB, lx + 82, 75, 490, "IndigOS " INDIGOS_VERSION "  (Anbernic RG35XX Pro)", pal.txt);
+				fb_draw_text(UI_FONT_BADGE, lx, 102, "Kernel:", pal.acc_soft);
+				fb_draw_text_ellipsis(UI_FONT_SUB, lx + 82, 101, 490, kbuf, pal.txt);
+				fb_draw_text(UI_FONT_BADGE, lx, 128, "CPU:", pal.acc_soft);
+				fb_draw_text_ellipsis(UI_FONT_SUB, lx + 82, 127, 490, line_cpu, pal.txt);
+				fb_draw_text(UI_FONT_BADGE, lx, 154, "Battery:", pal.acc_soft);
+				fb_draw_text_ellipsis(UI_FONT_SUB, lx + 82, 153, 490, line_bat, pal.txt);
+				fb_draw_text(UI_FONT_BADGE, lx, 180, "Wi-Fi:", pal.acc_soft);
+				fb_draw_text_ellipsis(UI_FONT_SUB, lx + 82, 179, 490, line_net, pal.txt);
 
-			printf("\n");
-			print_pad(pad);
-			printf("\033[0;90m--------------------------------------------------------------------------\033[0m\n");
-			print_pad(pad);
-			printf("\033[0;37m         A / Right: Installed Cores (%2d)              B: Back             \033[0m\n", ncores);
-		} else {
-			print_pad(pad);
-			printf("\033[1;35m==========================================================================\033[0m\n");
-			print_pad(pad);
-			printf("\033[1;37m            IndigOS Installed Cores  (Page 2/2: %2d Libretro)             \033[0m\n", ncores);
-			print_pad(pad);
-			printf("\033[1;35m==========================================================================\033[0m\n\n");
+				/* Memory & Storage Progress Bars Card */
+				fb_draw_rounded_box(18, 224, g_ui.w - 36, 200, 12, pal.bar_bg, true, pal.border, 1);
 
-			if (ncores == 0) {
-				print_pad(pad);
-				printf("  No libretro cores found in /usr/lib/libretro/\n");
+				long mt = 0, ma = 0, st = 0, sf = 0;
+				FILE *mf = fopen("/proc/meminfo", "r");
+				if (mf) {
+					char ml[128];
+					while (fgets(ml, sizeof(ml), mf)) {
+						if (strncmp(ml, "MemTotal:", 9) == 0) sscanf(ml + 9, "%ld", &mt);
+						else if (strncmp(ml, "MemAvailable:", 13) == 0) sscanf(ml + 13, "%ld", &ma);
+						else if (strncmp(ml, "SwapTotal:", 10) == 0) sscanf(ml + 10, "%ld", &st);
+						else if (strncmp(ml, "SwapFree:", 9) == 0) sscanf(ml + 9, "%ld", &sf);
+					}
+					fclose(mf);
+				}
+				long ram_used = (mt > ma) ? (mt - ma) / 1024 : 0;
+				long ram_tot  = mt / 1024;
+				int ram_pct   = (ram_tot > 0) ? (int)((ram_used * 100) / ram_tot) : 0;
+				long swp_used = (st > sf) ? (st - sf) / 1024 : 0;
+				long swp_tot  = st / 1024;
+				int swp_pct   = (swp_tot > 0) ? (int)((swp_used * 100) / swp_tot) : 0;
+
+				char rval[48], sval[48];
+				snprintf(rval, sizeof(rval), "%ld / %ld MB (%d%%)", ram_used, ram_tot, ram_pct);
+				snprintf(sval, sizeof(sval), "%ld / %ld MB (%d%%)", swp_used, swp_tot, swp_pct);
+				draw_stat_bar(34, 240, 272, "RAM", rval, ram_pct, pal.accent, &pal);
+				draw_stat_bar(334, 240, 272, "zram Swap", sval, swp_pct, pal.green, &pal);
+
+				struct statvfs vroot, vroms;
+				char os_val[48] = "--", rom_val[48] = "--";
+				int os_pct = 0, rom_pct = 0;
+				if (statvfs("/", &vroot) == 0 && vroot.f_blocks > 0) {
+					unsigned long long tot = (unsigned long long)vroot.f_blocks * vroot.f_frsize;
+					unsigned long long used = tot - (unsigned long long)vroot.f_bfree * vroot.f_frsize;
+					os_pct = (int)((used * 100ULL) / tot);
+					char u[20], t[20];
+					format_bytes(used, u, sizeof(u));
+					format_bytes(tot, t, sizeof(t));
+					snprintf(os_val, sizeof(os_val), "%s / %s (%d%%)", u, t, os_pct);
+				}
+				if (statvfs("/roms", &vroms) == 0 && vroms.f_blocks > 0) {
+					unsigned long long tot = (unsigned long long)vroms.f_blocks * vroms.f_frsize;
+					unsigned long long used = tot - (unsigned long long)vroms.f_bfree * vroms.f_frsize;
+					rom_pct = (int)((used * 100ULL) / tot);
+					char u[20], t[20];
+					format_bytes(used, u, sizeof(u));
+					format_bytes(tot, t, sizeof(t));
+					snprintf(rom_val, sizeof(rom_val), "%s / %s (%d%%)", u, t, rom_pct);
+				}
+				draw_stat_bar(34, 304, 572, "OS Partition (/)", os_val, os_pct, pal.acc_soft, &pal);
+				draw_stat_bar(34, 364, 572, "ROMS Partition (/roms)", rom_val, rom_pct, pal.gold, &pal);
+
+				fb_draw_bottom_bar_bg(&pal);
+				int kx = 18;
+				char clbl[32];
+				snprintf(clbl, sizeof(clbl), "Cores (%d)", ncores);
+				kx = fb_draw_keycap(kx, g_ui.h - 33, "A/R", clbl, &pal);
+				fb_draw_keycap(kx, g_ui.h - 33, "B", "Back", &pal);
+				draw_vol_bri_right(&pal);
 			} else {
+				char sub_h[40];
+				snprintf(sub_h, sizeof(sub_h), "Page 2/2: %d Libretro Cores", ncores);
+				fb_draw_top_bar("Installed Cores", sub_h, &pal,
+				                read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
+
 				int end = scroll + visible_rows;
-				if (end > ncores)
-					end = ncores;
+				if (end > ncores) end = ncores;
+				int y0 = 62, row_h = 39;
 				for (int i = scroll; i < end; i++) {
-					print_pad(pad);
-					printf("  \033[1;35m%2d.\033[0m  %s\n", i + 1, cores[i]);
+					char num[16];
+					snprintf(num, sizeof(num), "#%d", i + 1);
+					fb_draw_menu_row(y0 + (i - scroll) * (row_h + 2), row_h, false,
+					                 cores[i], "", num, 1, false, &pal);
 				}
-				for (int i = end - scroll; i < visible_rows; i++)
-					printf("\n");
-			}
 
-			printf("\n");
-			print_pad(pad);
-			if (ncores > visible_rows) {
-				printf("\033[0;90m  Showing %d-%d of %d  (D-Pad Up/Down to scroll)\033[0m\n",
-				       scroll + 1,
-				       (scroll + visible_rows < ncores) ? scroll + visible_rows : ncores,
-				       ncores);
-			} else {
-				printf("\033[0;90m  All %d installed cores shown.\033[0m\n", ncores);
+				/* Warning strip above bottom bar */
+				fb_fill_rect(0, g_ui.h - 74, g_ui.w, 32, ui_rgb(28, 22, 14));
+				fb_fill_rect(0, g_ui.h - 74, g_ui.w, 1, pal.gold);
+				fb_draw_text(UI_FONT_BADGE, 20, g_ui.h - 66,
+				             "Warning: Online Downloader 3D cores are untested & may be unstable!", pal.gold);
+
+				fb_draw_bottom_bar_bg(&pal);
+				int kx = 18;
+				kx = fb_draw_keycap(kx, g_ui.h - 33, "A/L", "Hardware Info", &pal);
+				kx = fb_draw_keycap(kx, g_ui.h - 33, "U/D", "Scroll", &pal);
+				fb_draw_keycap(kx, g_ui.h - 33, "B", "Back", &pal);
+				char rng[32];
+				snprintf(rng, sizeof(rng), "%d-%d / %d", scroll + 1, end, ncores);
+				int rw = fb_measure_text(UI_FONT_BADGE, rng);
+				fb_draw_text(UI_FONT_BADGE, g_ui.w - 18 - rw, g_ui.h - 29, rng, pal.txt_dim);
 			}
-			print_pad(pad);
-			printf("\033[1;33m  Warning: Online Downloader 3D cores are untested & may be unstable!\033[0m\n");
-			print_pad(pad);
-			printf("\033[0;90m--------------------------------------------------------------------------\033[0m\n");
-			print_pad(pad);
-			printf("\033[0;37m         A / Left: Hardware Info (1/2)                B: Back             \033[0m\n");
+			fb_ui_present();
 		}
-		fflush(stdout);
 
 		nav_event_t ev = wait_nav_event(fds, count);
 		if (ev == EV_BACK) {
 			break;
 		} else if (ev == EV_CONFIRM) {
 			page = 1 - page;
+			if (page == 1)
+				minigames_try_unlock(fds, count, MG_BRICK);
 		} else if (ev == EV_RIGHT && page == 0) {
 			page = 1;
+			minigames_try_unlock(fds, count, MG_BRICK);
 		} else if (ev == EV_LEFT && page == 1) {
 			page = 0;
 		} else if (page == 1 && ev == EV_DOWN && scroll + visible_rows < ncores) {
 			scroll++;
 		} else if (page == 1 && ev == EV_UP && scroll > 0) {
 			scroll--;
+		} else if (page == 1 && ev == EV_R && scroll + visible_rows < ncores) {
+			scroll += visible_rows;
+			if (scroll + visible_rows > ncores) scroll = ncores - visible_rows;
+		} else if (page == 1 && ev == EV_L && scroll > 0) {
+			scroll = (scroll >= visible_rows) ? (scroll - visible_rows) : 0;
 		}
 	}
 
@@ -1856,22 +2341,39 @@ static void show_sysinfo(int fds[MAX_INPUT_FDS], int count)
 		free(cores[i]);
 }
 
+static const char *pretty_key_name(unsigned short code)
+{
+	switch (code) {
+	case BTN_SOUTH:      return "B (South)";
+	case BTN_EAST:       return "A (East)";
+	case BTN_NORTH:      return "X (North)";
+	case BTN_WEST:       return "Y (West)";
+	case BTN_TL:         return "L1";
+	case BTN_TR:         return "R1";
+	case BTN_TL2:        return "L2";
+	case BTN_TR2:        return "R2";
+	case BTN_SELECT:     return "SELECT";
+	case BTN_START:      return "START";
+	case BTN_MODE:       return "MENU";
+	case BTN_THUMBL:     return "L3 (Left Stick)";
+	case BTN_THUMBR:     return "R3 (Right Stick)";
+	case BTN_DPAD_UP:    return "D-Pad UP";
+	case BTN_DPAD_DOWN:  return "D-Pad DOWN";
+	case BTN_DPAD_LEFT:  return "D-Pad LEFT";
+	case BTN_DPAD_RIGHT: return "D-Pad RIGHT";
+	case KEY_VOLUMEUP:   return "VOL +";
+	case KEY_VOLUMEDOWN: return "VOL -";
+	case KEY_POWER:      return "POWER";
+	default:             return NULL;
+	}
+}
+
 static void run_input_test(int fds[MAX_INPUT_FDS], int count)
 {
-	int pad = center_pad(74);
-	apply_theme(current_theme);
-	printf("\033[2J\033[H\n");
-	print_pad(pad);
-	printf("\033[1;35m==========================================================================\033[0m\n");
-	print_pad(pad);
-	printf("\033[1;37m                        Live Button & Stick Tester                        \033[0m\n");
-	print_pad(pad);
-	printf("\033[1;35m==========================================================================\033[0m\n");
-	print_pad(pad);
-	printf("Press any button or move sticks.\n");
-	print_pad(pad);
-	printf("Press MENU (or B twice) to exit.\n\n");
-	fflush(stdout);
+	char log_lines[13][80];
+	bool log_is_abs[13];
+	int nlog = 0;
+	bool dirty_ui = true;
 
 	drain_inputs(fds, count);
 	int b_count = 0;
@@ -1882,6 +2384,38 @@ static void run_input_test(int fds[MAX_INPUT_FDS], int count)
 	}
 
 	while (1) {
+		if (dirty_ui && fb_ui_open()) {
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			int bat_pct = -1;
+			bool chg = false;
+			read_bat_info(&bat_pct, &chg);
+
+			fb_clear(pal.bg);
+			fb_draw_top_bar("Input Tester", "Live Buttons & Sticks", &pal,
+			                read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
+
+			fb_draw_rounded_box(18, 66, g_ui.w - 36, g_ui.h - 120, 12, pal.bar_bg, true, pal.border, 1);
+			if (nlog == 0) {
+				const char *msg = "Press any button or move the analog sticks...";
+				int mw = fb_measure_text(UI_FONT_ITEM, msg);
+				fb_draw_text(UI_FONT_ITEM, (g_ui.w - mw) / 2, 224, msg, pal.txt_dim);
+			} else {
+				for (int i = 0; i < nlog; i++) {
+					int ly = 80 + i * 26;
+					uint32_t col = log_is_abs[i] ? pal.gold : ((i == nlog - 1) ? pal.txt : pal.acc_soft);
+					fb_draw_text_ellipsis(UI_FONT_SUB, 34, ly, g_ui.w - 68, log_lines[i], col);
+				}
+			}
+
+			fb_draw_bottom_bar_bg(&pal);
+			int kx = 18;
+			kx = fb_draw_keycap(kx, g_ui.h - 33, "MENU", "Exit", &pal);
+			fb_draw_keycap(kx, g_ui.h - 33, "B x2", "Exit", &pal);
+			draw_vol_bri_right(&pal);
+			fb_ui_present();
+			dirty_ui = false;
+		}
+
 		if (poll(pfds, count, 200) <= 0)
 			continue;
 		for (int i = 0; i < count; i++) {
@@ -1890,10 +2424,26 @@ static void run_input_test(int fds[MAX_INPUT_FDS], int count)
 			struct input_event ev;
 			while (read(fds[i], &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
 				if (ev.type == EV_KEY) {
-					print_pad(pad);
-					printf("[KEY] code=%3u  state=%s\n",
-					       ev.code, ev.value ? "PRESSED" : "RELEASED");
-					fflush(stdout);
+					const char *kn = pretty_key_name(ev.code);
+					char entry[80];
+					if (kn)
+						snprintf(entry, sizeof(entry), "[KEY]  %-18s (code %3u)   %s",
+						         kn, ev.code, ev.value ? "PRESSED" : "RELEASED");
+					else
+						snprintf(entry, sizeof(entry), "[KEY]  code=%-3u                        %s",
+						         ev.code, ev.value ? "PRESSED" : "RELEASED");
+					if (nlog < 13) {
+						snprintf(log_lines[nlog], 80, "%s", entry);
+						log_is_abs[nlog++] = false;
+					} else {
+						for (int k = 0; k < 12; k++) {
+							strcpy(log_lines[k], log_lines[k + 1]);
+							log_is_abs[k] = log_is_abs[k + 1];
+						}
+						snprintf(log_lines[12], 80, "%s", entry);
+						log_is_abs[12] = false;
+					}
+					dirty_ui = true;
 					if (ev.code == BTN_MODE && ev.value == 1)
 						return;
 					if (ev.code == BTN_SOUTH && ev.value == 1) {
@@ -1903,9 +2453,25 @@ static void run_input_test(int fds[MAX_INPUT_FDS], int count)
 						b_count = 0;
 					}
 				} else if (ev.type == EV_ABS && (ev.value < -8000 || ev.value > 8000)) {
-					print_pad(pad);
-					printf("[ABS] axis=%3u  value=%d\n", ev.code, ev.value);
-					fflush(stdout);
+					const char *an = (ev.code == ABS_X) ? "Left Stick X" :
+					                 (ev.code == ABS_Y) ? "Left Stick Y" :
+					                 (ev.code == ABS_RX) ? "Right Stick X" :
+					                 (ev.code == ABS_RY) ? "Right Stick Y" : "Axis";
+					char entry[80];
+					snprintf(entry, sizeof(entry), "[STICK] %-16s (axis %u)   value = %d",
+					         an, ev.code, ev.value);
+					if (nlog < 13) {
+						snprintf(log_lines[nlog], 80, "%s", entry);
+						log_is_abs[nlog++] = true;
+					} else {
+						for (int k = 0; k < 12; k++) {
+							strcpy(log_lines[k], log_lines[k + 1]);
+							log_is_abs[k] = log_is_abs[k + 1];
+						}
+						snprintf(log_lines[12], 80, "%s", entry);
+						log_is_abs[12] = true;
+					}
+					dirty_ui = true;
 				}
 			}
 		}
@@ -1920,68 +2486,85 @@ typedef struct {
 	const char *name;
 	const char *dir;
 	const char *exts;
+	const char *core_hint;
+	const char *tag;
+	uint8_t bg_r, bg_g, bg_b;
+	uint8_t fg_r, fg_g, fg_b;
 	const char *cores[4];
 } system_def_t;
 
 static const system_def_t SYSTEMS[] = {
 	{
-		"Game Boy Advance", "/roms/GBA", ".gba|.zip",
+		"Game Boy Advance", "/roms/GBA", ".gba|.zip", "gpSP / mGBA / VBA-M",
+		"GBA",  76, 29, 149,  196, 181, 253,
 		{ "/usr/lib/libretro/gpsp_libretro.so",
 		  "/usr/lib/libretro/mgba_libretro.so",
 		  "/usr/lib/libretro/vbam_libretro.so", NULL }
 	},
 	{
-		"Game Boy Color", "/roms/GBC", ".gbc|.gb|.zip",
+		"Game Boy Color", "/roms/GBC", ".gbc|.gb|.zip", "Gambatte / SameBoy",
+		"GBC",  15, 92, 86,   94, 234, 212,
 		{ "/usr/lib/libretro/gambatte_libretro.so",
 		  "/usr/lib/libretro/sameboy_libretro.so", NULL, NULL }
 	},
 	{
-		"Game Boy", "/roms/GB", ".gb|.gbc|.dmg|.zip",
+		"Game Boy", "/roms/GB", ".gb|.gbc|.dmg|.zip", "Gambatte / SameBoy",
+		"GB",   54, 83, 20,   190, 242, 100,
 		{ "/usr/lib/libretro/gambatte_libretro.so",
 		  "/usr/lib/libretro/sameboy_libretro.so", NULL, NULL }
 	},
 	{
-		"PlayStation 1", "/roms/PS1", ".chd|.cue|.pbp|.m3u|.iso|.img",
+		"PlayStation 1", "/roms/PS1", ".chd|.cue|.pbp|.m3u|.iso|.img", "SwanStation / PCSX",
+		"PS1",  29, 64, 152,  147, 197, 253,
 		{ "/usr/lib/libretro/swanstation_libretro.so",
 		  "/usr/lib/libretro/pcsx_rearmed_libretro.so", NULL, NULL }
 	},
 	{
-		"Nintendo 64", "/roms/N64", ".z64|.n64|.v64|.zip",
+		"Nintendo 64", "/roms/N64", ".z64|.n64|.v64|.zip", "ParaLLEl / Mupen64",
+		"N64",  136, 24, 28,  252, 165, 165,
 		{ "/usr/lib/libretro/parallel_n64_libretro.so",
 		  "/usr/lib/libretro/mupen64plus_next_libretro.so", NULL, NULL }
 	},
 	{
-		"Nintendo DS", "/roms/NDS", ".nds|.zip",
+		"Nintendo DS", "/roms/NDS", ".nds|.zip", "DraStic / melonDS",
+		"NDS",  12, 74, 110,  125, 211, 252,
 		{ "DRASTIC",
 		  "/usr/lib/libretro/melonds_libretro.so",
 		  "/usr/lib/libretro/desmume_libretro.so", NULL }
 	},
 	{
-		"Super Nintendo (SNES)", "/roms/SNES", ".sfc|.smc|.swc|.fig|.zip",
+		"Super Nintendo", "/roms/SNES", ".sfc|.smc|.swc|.fig|.zip", "Snes9x",
+		"SNES", 88, 28, 135,  221, 214, 254,
 		{ "/usr/lib/libretro/snes9x_libretro.so", NULL, NULL, NULL }
 	},
 	{
-		"Nintendo (NES)", "/roms/NES", ".nes|.fds|.unf|.zip",
+		"Nintendo (NES)", "/roms/NES", ".nes|.fds|.unf|.zip", "FCEUmm",
+		"NES",  127, 29, 29,  254, 202, 202,
 		{ "/usr/lib/libretro/fceumm_libretro.so", NULL, NULL, NULL }
 	},
 	{
-		"Sega Genesis / GG / CD", "/roms/Genesis", ".md|.smd|.gen|.sms|.gg|.sg|.chd|.cue|.zip",
+		"Sega Genesis / GG / CD", "/roms/Genesis", ".md|.smd|.gen|.sms|.gg|.sg|.chd|.cue|.zip", "Genesis Plus GX",
+		"MD",   30, 58, 138,  147, 197, 253,
 		{ "/usr/lib/libretro/genesis_plus_gx_libretro.so", NULL, NULL, NULL }
 	},
 	{
-		"PC Engine / TG-16", "/roms/PCE", ".pce|.chd|.cue|.ccd|.iso|.zip",
+		"PC Engine / TG-16", "/roms/PCE", ".pce|.chd|.cue|.ccd|.iso|.zip", "Beetle PCE FAST",
+		"PCE",  140, 48, 14,  253, 186, 116,
 		{ "/usr/lib/libretro/mednafen_pce_fast_libretro.so", NULL, NULL, NULL }
 	},
 	{
-		"Sega Dreamcast", "/roms/Dreamcast", ".chd|.cdi|.gdi|.cue|.m3u",
+		"Sega Dreamcast", "/roms/Dreamcast", ".chd|.cdi|.gdi|.cue|.m3u", "Flycast",
+		"DC",   154, 52, 18,  254, 215, 170,
 		{ "/usr/lib/libretro/flycast_libretro.so", NULL, NULL, NULL }
 	},
 	{
-		"PlayStation Portable (PSP)", "/roms/PSP", ".iso|.cso|.chd|.pbp",
+		"PlayStation Portable", "/roms/PSP", ".iso|.cso|.chd|.pbp", "PPSSPP",
+		"PSP",  45, 56, 74,   226, 232, 240,
 		{ "/usr/lib/libretro/ppsspp_libretro.so", NULL, NULL, NULL }
 	},
 	{
-		"GameCube (Experimental)", "/roms/GameCube", ".rvz|.iso|.gcz|.ciso|.gcm",
+		"GameCube", "/roms/GameCube", ".rvz|.iso|.gcz|.ciso|.gcm", "Dolphin (Exp.)",
+		"GC",   76, 29, 149,  216, 180, 254,
 		{ "/usr/lib/libretro/dolphin_libretro.so", NULL, NULL, NULL }
 	}
 };
@@ -2265,6 +2848,14 @@ static int count_system_roms(int sys_idx)
 	return n;
 }
 
+static int count_all_roms(void)
+{
+	int total = 0;
+	for (int i = 0; i < SYSTEM_COUNT; i++)
+		total += count_system_roms(i);
+	return total;
+}
+
 static void launch_rom_with_core(int fds[MAX_INPUT_FDS], int *pcount,
                                  const char *rom_path, const char *core_path)
 {
@@ -2347,45 +2938,48 @@ static bool pick_any_installed_core(int fds[MAX_INPUT_FDS], int count,
 	bool picked = false;
 	if (ncores > 0) {
 		int sel = 0;
-		const int vis = 15;
+		const int vis = 8;
 		drain_inputs(fds, count);
 		while (1) {
-			int pad = center_pad(74);
-			apply_theme(current_theme);
-			printf("\033[2J\033[H\n");
-			print_pad(pad);
-			printf("\033[1;35m==========================================================================\033[0m\n");
-			print_pad(pad);
-			printf("\033[1;37m  All Installed Cores - %-48.48s  \033[0m\n", game_label);
-			print_pad(pad);
-			printf("\033[1;35m==========================================================================\033[0m\n\n");
+			if (fb_ui_open()) {
+				ui_palette_t pal = ui_palette_for_theme(current_theme);
+				int bat_pct = -1;
+				bool chg = false;
+				read_bat_info(&bat_pct, &chg);
+				fb_clear(pal.bg);
+				fb_draw_top_bar("All Cores", game_label, &pal,
+				                read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
 
-			int start = (sel >= vis) ? sel - (vis - 1) : 0;
-			int end = (start + vis < ncores) ? start + vis : ncores;
-			for (int i = start; i < end; i++) {
-				char cname[80];
-				pretty_core_name(cores[i], cname, sizeof(cname));
-				print_pad(pad);
-				if (i == sel)
-					printf("  \033[1;37;45m > %-66.66s \033[0m\n", cname);
-				else
-					printf("     %.66s\n", cname);
+				int start = (sel >= vis) ? sel - (vis - 1) : 0;
+				int end = (start + vis < ncores) ? start + vis : ncores;
+				int y0 = 64, row_h = 44;
+				for (int i = start; i < end; i++) {
+					char cname[80];
+					pretty_core_name(cores[i], cname, sizeof(cname));
+					fb_draw_menu_row(y0 + (i - start) * (row_h + 2), row_h, (i == sel),
+					                 cname, "", "", 0, false, &pal);
+				}
+
+				fb_draw_bottom_bar_bg(&pal);
+				int kx = 18;
+				kx = fb_draw_keycap(kx, g_ui.h - 33, "A", "Save & Launch", &pal);
+				fb_draw_keycap(kx, g_ui.h - 33, "B", "Cancel", &pal);
+				char pos[24];
+				snprintf(pos, sizeof(pos), "%d / %d", sel + 1, ncores);
+				int pw = fb_measure_text(UI_FONT_BADGE, pos);
+				fb_draw_text(UI_FONT_BADGE, g_ui.w - 18 - pw, g_ui.h - 29, pos, pal.txt_dim);
+				fb_ui_present();
 			}
-			for (int i = end - start; i < vis; i++)
-				printf("\n");
-
-			printf("\n");
-			print_pad(pad);
-			printf("\033[0;90m--------------------------------------------------------------------------\033[0m\n");
-			print_pad(pad);
-			printf("\033[0;37m           A: Save Core & Launch           B: Cancel                      \033[0m\n");
-			fflush(stdout);
 
 			nav_event_t ev = wait_nav_event(fds, count);
 			if (ev == EV_UP)
 				sel = (sel + ncores - 1) % ncores;
 			else if (ev == EV_DOWN)
 				sel = (sel + 1) % ncores;
+			else if (ev == EV_L)
+				sel = (sel >= vis) ? (sel - vis) : 0;
+			else if (ev == EV_R)
+				sel = (sel + vis < ncores) ? (sel + vis) : (ncores - 1);
 			else if (ev == EV_BACK)
 				break;
 			else if (ev == EV_CONFIRM) {
@@ -2432,46 +3026,46 @@ static bool pick_core_for_game(int fds[MAX_INPUT_FDS], int count,
 
 	drain_inputs(fds, count);
 	while (1) {
-		int pad = center_pad(74);
-		apply_theme(current_theme);
-		printf("\033[2J\033[H\n");
-		print_pad(pad);
-		printf("\033[1;35m==========================================================================\033[0m\n");
-		print_pad(pad);
-		printf("\033[1;37m  Choose Core  -  %-54.54s  \033[0m\n", game_label);
-		print_pad(pad);
-		printf("\033[1;35m==========================================================================\033[0m\n\n");
+		if (fb_ui_open()) {
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			int bat_pct = -1;
+			bool chg = false;
+			read_bat_info(&bat_pct, &chg);
+			fb_clear(pal.bg);
+			fb_draw_top_bar("Choose Core", game_label, &pal,
+			                read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
 
-		for (int i = 0; i < nopts; i++) {
-			char line[112];
-			if (strcmp(opts[i], "__ALL__") == 0) {
-				snprintf(line, sizeof(line), "Browse All Installed Cores...");
-			} else {
-				char cname[72];
-				pretty_core_name(opts[i], cname, sizeof(cname));
-				bool is_cur = (cur_core && strcmp(opts[i], cur_core) == 0);
-				if (is_cur)
-					snprintf(line, sizeof(line), "%s  [Current]", cname);
-				else
-					snprintf(line, sizeof(line), "%s", cname);
+			int y0 = 74, row_h = 50;
+			for (int i = 0; i < nopts; i++) {
+				char cname[80] = "";
+				const char *sub = "";
+				const char *badge = "";
+				int tone = 0;
+				if (strcmp(opts[i], "__ALL__") == 0) {
+					snprintf(cname, sizeof(cname), "Browse All Installed Cores...");
+					sub = "Includes downloaded cores";
+				} else {
+					pretty_core_name(opts[i], cname, sizeof(cname));
+					if (cur_core && strcmp(opts[i], cur_core) == 0) {
+						badge = "ACTIVE";
+						tone = 2;
+					}
+				}
+				fb_draw_menu_row(y0 + i * (row_h + 6), row_h, (i == sel),
+				                 cname, sub, badge, tone, false, &pal);
 			}
-			print_pad(pad);
-			if (i == sel)
-				printf("  \033[1;37;45m > %-66.66s \033[0m\n\n", line);
-			else
-				printf("     %.66s\n\n", line);
-		}
 
-		printf("\n");
-		print_pad(pad);
-		printf("\033[0;90m--------------------------------------------------------------------------\033[0m\n");
-		print_pad(pad);
-		printf("\033[0;37m  Your choice is remembered for this game next time you press A!          \033[0m\n");
-		print_pad(pad);
-		printf("\033[0;90m--------------------------------------------------------------------------\033[0m\n\n");
-		print_pad(pad);
-		printf("\033[0;37m           A: Save Core & Launch           B: Cancel                      \033[0m\n");
-		fflush(stdout);
+			const char *tip = "Your core choice is remembered automatically for this game.";
+			int tw = fb_measure_text(UI_FONT_SUB, tip);
+			fb_draw_text(UI_FONT_SUB, (g_ui.w - tw) / 2, g_ui.h - 74, tip, pal.txt_dim);
+
+			fb_draw_bottom_bar_bg(&pal);
+			int kx = 18;
+			kx = fb_draw_keycap(kx, g_ui.h - 33, "A", "Save Core & Launch", &pal);
+			fb_draw_keycap(kx, g_ui.h - 33, "B", "Cancel", &pal);
+			draw_vol_bri_right(&pal);
+			fb_ui_present();
+		}
 
 		nav_event_t ev = wait_nav_event(fds, count);
 		if (ev == EV_UP) {
@@ -2495,6 +3089,170 @@ static bool pick_core_for_game(int fds[MAX_INPUT_FDS], int count,
 	}
 }
 
+static void run_surprise_me(int fds[MAX_INPUT_FDS], int *pcount, int only_sys_idx)
+{
+	/* Collect candidate (rom_path, sys_idx) pairs */
+	typedef struct {
+		char *path;
+		int sys_idx;
+	} rand_entry_t;
+
+	int cap = 1024;
+	rand_entry_t *pool = malloc((size_t)cap * sizeof(rand_entry_t));
+	if (!pool)
+		return;
+	int n = 0;
+
+	int s_start = (only_sys_idx >= 0) ? only_sys_idx : 0;
+	int s_end   = (only_sys_idx >= 0) ? (only_sys_idx + 1) : SYSTEM_COUNT;
+
+	for (int s = s_start; s < s_end; s++) {
+		DIR *d = opendir(SYSTEMS[s].dir);
+		if (!d)
+			continue;
+		struct dirent *ent;
+		while ((ent = readdir(d)) != NULL) {
+			if (ent->d_name[0] == '.')
+				continue;
+			if (!ext_matches(ent->d_name, SYSTEMS[s].exts))
+				continue;
+			if (n >= cap) {
+				int ncap = cap * 2;
+				rand_entry_t *np = realloc(pool, (size_t)ncap * sizeof(rand_entry_t));
+				if (!np) break;
+				pool = np;
+				cap = ncap;
+			}
+			char full[600];
+			snprintf(full, sizeof(full), "%s/%s", SYSTEMS[s].dir, ent->d_name);
+			pool[n].path = strdup(full);
+			pool[n].sys_idx = s;
+			if (pool[n].path)
+				n++;
+		}
+		closedir(d);
+	}
+
+	if (n == 0) {
+		free(pool);
+		show_ui_notice(fds, *pcount, "Surprise Me!",
+		               "No games found to pick from yet!",
+		               "Copy ROMs into /roms/GBA, /roms/PS1, /roms/SNES, etc. first.");
+		return;
+	}
+
+	static bool seeded = false;
+	if (!seeded) {
+		srand((unsigned)(time(NULL) ^ (unsigned)getpid() ^ (unsigned)fb_ui_now_ms()));
+		seeded = true;
+	}
+
+	int cur = rand() % n;
+	drain_inputs(fds, *pcount);
+
+	while (1) {
+		const char *rpath = pool[cur].path;
+		int sidx = pool[cur].sys_idx;
+
+		char label[128];
+		derive_label_from_path(rpath, label, sizeof(label));
+		char core_path[256] = "";
+		char cname[72] = "Default";
+		resolve_core_for_rom(sidx, rpath, core_path, sizeof(core_path));
+		if (core_path[0])
+			pretty_core_name(core_path, cname, sizeof(cname));
+		bool fav = is_favorite(rpath);
+
+		if (fb_ui_open()) {
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			int bat_pct = -1;
+			bool chg = false;
+			read_bat_info(&bat_pct, &chg);
+
+			fb_clear(pal.bg);
+			fb_draw_top_bar("Surprise Me!",
+			                (only_sys_idx >= 0) ? SYSTEMS[only_sys_idx].name : "Random Library Pick",
+			                &pal, read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
+
+			int cw = 540, ch = 264;
+			int cx = (g_ui.w - cw) / 2, cy = (g_ui.h - ch) / 2 - 4;
+			fb_draw_rounded_box(cx, cy, cw, ch, 16, pal.bar_bg, true, pal.accent, 2);
+
+			/* Console badge pill centered at top of card in that system's signature color */
+			char sbadge[80];
+			snprintf(sbadge, sizeof(sbadge), "%s  -  %s", SYSTEMS[sidx].tag, SYSTEMS[sidx].name);
+			int sw = fb_measure_text(UI_FONT_BADGE, sbadge) + 28;
+			int sx = cx + (cw - sw) / 2;
+			uint32_t sbg = ui_rgb(SYSTEMS[sidx].bg_r, SYSTEMS[sidx].bg_g, SYSTEMS[sidx].bg_b);
+			uint32_t sfg = ui_rgb(SYSTEMS[sidx].fg_r, SYSTEMS[sidx].fg_g, SYSTEMS[sidx].fg_b);
+			fb_draw_rounded_box(sx, cy + 28, sw, 30, 14, sbg, true, sfg, 1);
+			int stx = sx + (sw - fb_measure_text(UI_FONT_BADGE, sbadge)) / 2;
+			fb_draw_text(UI_FONT_BADGE, stx, cy + 35, sbadge, sfg);
+
+			/* Game title centered */
+			int tw = fb_measure_text(UI_FONT_TITLE, label);
+			int tx_start = cx + 26;
+			if (fav) {
+				int total_w = (tw > cw - 76 ? cw - 76 : tw) + 24;
+				int lx = cx + (cw - total_w) / 2;
+				fb_draw_star(lx + 8, cy + 106, 9.0f, 3.8f, pal.gold);
+				fb_draw_text_ellipsis(UI_FONT_TITLE, lx + 24, cy + 93, cw - 76, label, pal.txt);
+			} else if (tw > cw - 48) {
+				fb_draw_text_ellipsis(UI_FONT_TITLE, tx_start, cy + 93, cw - 52, label, pal.txt);
+			} else {
+				fb_draw_text(UI_FONT_TITLE, cx + (cw - tw) / 2, cy + 93, label, pal.txt);
+			}
+
+			/* Core readout */
+			char cinfo[112];
+			snprintf(cinfo, sizeof(cinfo), "Core: %s", cname);
+			int ciw = fb_measure_text(UI_FONT_SUB, cinfo);
+			fb_draw_text_ellipsis(UI_FONT_SUB,
+			                      ciw < cw - 48 ? cx + (cw - ciw) / 2 : cx + 24,
+			                      cy + 148, cw - 48, cinfo, pal.acc_soft);
+
+			/* Pool count footer inside card */
+			char pinfo[80];
+			snprintf(pinfo, sizeof(pinfo), "Picked randomly from %d %s",
+			         n, n == 1 ? "game" : "games");
+			int piw = fb_measure_text(UI_FONT_SUB, pinfo);
+			fb_draw_text(UI_FONT_SUB, cx + (cw - piw) / 2, cy + 204, pinfo, pal.txt_dim);
+
+			fb_draw_bottom_bar_bg(&pal);
+			int kx = 18;
+			kx = fb_draw_keycap(kx, g_ui.h - 33, "A", "Play", &pal);
+			kx = fb_draw_keycap(kx, g_ui.h - 33, "X", "Re-Roll", &pal);
+			kx = fb_draw_keycap(kx, g_ui.h - 33, "Y", fav ? "Unfav" : "Fav", &pal);
+			fb_draw_keycap(kx, g_ui.h - 33, "B", "Back", &pal);
+			draw_vol_bri_right(&pal);
+			fb_ui_present();
+		}
+
+		nav_event_t ev = wait_nav_event(fds, *pcount);
+		if (ev == EV_BACK) {
+			break;
+		} else if (ev == EV_X || ev == EV_LEFT || ev == EV_RIGHT || ev == EV_SELECT) {
+			if (n > 1) {
+				int next = rand() % n;
+				if (next == cur)
+					next = (cur + 1) % n;
+				cur = next;
+			}
+		} else if (ev == EV_Y) {
+			toggle_favorite(rpath);
+		} else if (ev == EV_CONFIRM) {
+			if (core_path[0]) {
+				launch_rom_with_core(fds, pcount, rpath, core_path);
+				break;
+			}
+		}
+	}
+
+	for (int i = 0; i < n; i++)
+		free(pool[i].path);
+	free(pool);
+}
+
 static void browse_rom_list(int fds[MAX_INPUT_FDS], int *pcount,
                             const char *title, int sys_idx, bool is_fav_view)
 {
@@ -2502,56 +3260,19 @@ static void browse_rom_list(int fds[MAX_INPUT_FDS], int *pcount,
 	int nroms = is_fav_view ? load_favorites_list(paths) : scan_system_roms(sys_idx, paths);
 
 	if (nroms == 0) {
-		int pad = center_pad(74);
-		apply_theme(current_theme);
-		printf("\033[2J\033[H\n\n");
-		print_pad(pad);
-		printf("\033[1;33mNo games found in %s yet.\033[0m\n\n", title);
-		if (is_fav_view) {
-			print_pad(pad);
-			printf("Press Y on any game in a system folder to add it to Favorites!\n");
-		}
-		wait_any_button(fds, *pcount);
+		show_ui_notice(fds, *pcount, title,
+		               is_fav_view ? "No Favorites added yet!" : "No games found in this folder.",
+		               is_fav_view ? "Press Y on any game to mark it as a Favorite." : "Copy ROMs to /roms/ and try again.");
 		return;
 	}
 
 	int sel = 0;
-	const int vis = 15;
+	const int vis = 8;
 	drain_inputs(fds, *pcount);
 
 	while (nroms > 0) {
 		if (sel >= nroms)
 			sel = nroms - 1;
-		int pad = center_pad(74);
-		apply_theme(current_theme);
-		printf("\033[2J\033[H\n");
-		print_pad(pad);
-		printf("\033[1;35m==========================================================================\033[0m\n");
-		print_pad(pad);
-		printf("\033[1;37m  %-54.54s  (%3d games)   \033[0m\n", title, nroms);
-		print_pad(pad);
-		printf("\033[1;35m==========================================================================\033[0m\n\n");
-
-		int start = (sel >= vis) ? sel - (vis - 1) : 0;
-		int end = (start + vis < nroms) ? start + vis : nroms;
-		for (int i = start; i < end; i++) {
-			char label[128];
-			derive_label_from_path(paths[i], label, sizeof(label));
-			bool fav = is_favorite(paths[i]);
-			print_pad(pad);
-			if (i == sel) {
-				char row[140];
-				snprintf(row, sizeof(row), "%s%.63s", fav ? "* " : "  ", label);
-				printf("  \033[1;37;45m > %-66.66s \033[0m\n", row);
-			} else {
-				if (fav)
-					printf("     \033[1;33m*\033[0m %.63s\n", label);
-				else
-					printf("       %.63s\n", label);
-			}
-		}
-		for (int i = end - start; i < vis; i++)
-			printf("\n");
 
 		char cur_core[256] = "";
 		char cname[72] = "Unknown";
@@ -2559,15 +3280,48 @@ static void browse_rom_list(int fds[MAX_INPUT_FDS], int *pcount,
 		if (cur_core[0])
 			pretty_core_name(cur_core, cname, sizeof(cname));
 
-		printf("\n");
-		print_pad(pad);
-		printf("  \033[1;35mCore:\033[0m %-40.40s  \033[0;90m(%d/%d  L1/R1: Page)\033[0m\n",
-		       cname, sel + 1, nroms);
-		print_pad(pad);
-		printf("\033[0;90m--------------------------------------------------------------------------\033[0m\n");
-		print_pad(pad);
-		printf("\033[0;37m     A: Play       X: Choose Core       Y: Favorite       B: Back         \033[0m\n");
-		fflush(stdout);
+		if (fb_ui_open()) {
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			int bat_pct = -1;
+			bool chg = false;
+			read_bat_info(&bat_pct, &chg);
+
+			char sub_hdr[32];
+			snprintf(sub_hdr, sizeof(sub_hdr), "%d games", nroms);
+			fb_clear(pal.bg);
+			fb_draw_top_bar(title, sub_hdr, &pal,
+			                read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
+
+			int start = (sel >= vis) ? sel - (vis - 1) : 0;
+			int end = (start + vis < nroms) ? start + vis : nroms;
+			int y0 = 62, row_h = 40;
+			for (int i = start; i < end; i++) {
+				char label[128];
+				derive_label_from_path(paths[i], label, sizeof(label));
+				bool fav = is_favorite(paths[i]);
+				fb_draw_menu_row(y0 + (i - start) * (row_h + 2), row_h, (i == sel),
+				                 label, "", "", 0, fav, &pal);
+			}
+
+			/* Sleek core + page strip right above bottom keycap bar */
+			fb_fill_rect(0, g_ui.h - 74, g_ui.w, 32, ui_rgb(15, 13, 24));
+			fb_fill_rect(0, g_ui.h - 74, g_ui.w, 1, pal.border);
+			int cx = fb_draw_text(UI_FONT_BADGE, 20, g_ui.h - 66, "Core:", pal.acc_soft);
+			fb_draw_text_ellipsis(UI_FONT_SUB, cx + 8, g_ui.h - 67, 360, cname, pal.txt);
+			char pg[64];
+			snprintf(pg, sizeof(pg), "%d / %d   (L1/R1: Page)", sel + 1, nroms);
+			int pgw = fb_measure_text(UI_FONT_BADGE, pg);
+			fb_draw_text(UI_FONT_BADGE, g_ui.w - 18 - pgw, g_ui.h - 66, pg, pal.txt_dim);
+
+			fb_draw_bottom_bar_bg(&pal);
+			int kx = 18;
+			kx = fb_draw_keycap(kx, g_ui.h - 33, "A", "Play", &pal);
+			kx = fb_draw_keycap(kx, g_ui.h - 33, "X", "Core", &pal);
+			kx = fb_draw_keycap(kx, g_ui.h - 33, "Y", "Fav", &pal);
+			fb_draw_keycap(kx, g_ui.h - 33, "B", "Back", &pal);
+			draw_vol_bri_right(&pal);
+			fb_ui_present();
+		}
 
 		nav_event_t ev = wait_nav_event(fds, *pcount);
 		if (ev == EV_UP) {
@@ -2583,7 +3337,6 @@ static void browse_rom_list(int fds[MAX_INPUT_FDS], int *pcount,
 		} else if (ev == EV_Y) {
 			toggle_favorite(paths[sel]);
 			if (is_fav_view) {
-				/* Reload favorites list since user may have unfavorited it */
 				for (int i = 0; i < nroms; i++)
 					free(paths[i]);
 				nroms = load_favorites_list(paths);
@@ -2593,6 +3346,8 @@ static void browse_rom_list(int fds[MAX_INPUT_FDS], int *pcount,
 			if (pick_core_for_game(fds, *pcount, sys_idx, paths[sel], cur_core, chosen, sizeof(chosen))) {
 				launch_rom_with_core(fds, pcount, paths[sel], chosen);
 			}
+		} else if (ev == EV_SELECT && !is_fav_view && sys_idx >= 0) {
+			run_surprise_me(fds, pcount, sys_idx);
 		} else if (ev == EV_CONFIRM) {
 			if (cur_core[0])
 				launch_rom_with_core(fds, pcount, paths[sel], cur_core);
@@ -2609,10 +3364,10 @@ static void run_game_browser(int fds[MAX_INPUT_FDS], int *pcount)
 	drain_inputs(fds, *pcount);
 
 	while (1) {
-		/* Entry 0 is always Favorites; followed by every non-empty system */
-		int sys_map[SYSTEM_COUNT + 1];
-		int sys_counts[SYSTEM_COUNT + 1];
+		int sys_map[SYSTEM_COUNT + 3];
+		int sys_counts[SYSTEM_COUNT + 3];
 		int nitems = 0;
+		int total_roms = 0;
 
 		char *tmp_favs[MAX_BROWSE_ROMS];
 		int nfavs = load_favorites_list(tmp_favs);
@@ -2623,76 +3378,414 @@ static void run_game_browser(int fds[MAX_INPUT_FDS], int *pcount)
 		sys_counts[nitems] = nfavs;
 		nitems++;
 
+		int surprise_slot = nitems;
+		sys_map[nitems] = -2; /* Surprise Me! */
+		sys_counts[nitems] = 0;
+		nitems++;
+
+		sys_map[nitems] = -3; /* Built-In Games */
+		sys_counts[nitems] = mg_count_unlocked();
+		nitems++;
+
 		for (int i = 0; i < SYSTEM_COUNT; i++) {
 			int c = count_system_roms(i);
 			if (c > 0) {
 				sys_map[nitems] = i;
 				sys_counts[nitems] = c;
+				total_roms += c;
 				nitems++;
 			}
 		}
+		sys_counts[surprise_slot] = total_roms;
+		g_total_roms_cached = total_roms;
 
 		if (sel >= nitems)
 			sel = 0;
 
-		int pad = center_pad(74);
-		apply_theme(current_theme);
-		printf("\033[2J\033[H\n");
-		print_pad(pad);
-		printf("\033[1;35m==========================================================================\033[0m\n");
-		print_pad(pad);
-		printf("\033[1;37m                   IndigOS Game Browser  -  Systems                       \033[0m\n");
-		print_pad(pad);
-		printf("\033[1;35m==========================================================================\033[0m\n\n");
+		const int vis = 8;
+		if (fb_ui_open()) {
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			int bat_pct = -1;
+			bool chg = false;
+			read_bat_info(&bat_pct, &chg);
+			fb_clear(pal.bg);
+			fb_draw_top_bar("Browse Games", "Systems", &pal,
+			                read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
 
-		const int vis = 15;
-		int start = (sel >= vis) ? sel - (vis - 1) : 0;
-		int end = (start + vis < nitems) ? start + vis : nitems;
-		for (int i = start; i < end; i++) {
-			char row[112];
-			if (sys_map[i] == -1) {
-				snprintf(row, sizeof(row), "* Favorites                                            (%3d)",
-				         sys_counts[i]);
-			} else {
-				snprintf(row, sizeof(row), "%-54.54s (%3d)",
-				         SYSTEMS[sys_map[i]].name, sys_counts[i]);
+			int start = (sel >= vis) ? sel - (vis - 1) : 0;
+			int end = (start + vis < nitems) ? start + vis : nitems;
+			int y0 = 64, row_h = 44;
+			for (int i = start; i < end; i++) {
+				char cnt_str[16];
+				snprintf(cnt_str, sizeof(cnt_str), "%d", sys_counts[i]);
+				if (sys_map[i] == -1) {
+					fb_draw_tagged_menu_row(y0 + (i - start) * (row_h + 2), row_h, (i == sel),
+					                        "", ui_rgb(56, 42, 12), pal.gold, true,
+					                        "Favorites", "Quick access", cnt_str, 1, &pal);
+				} else if (sys_map[i] == -2) {
+					fb_draw_tagged_menu_row(y0 + (i - start) * (row_h + 2), row_h, (i == sel),
+					                        "RNG", pal.pill_hov, pal.acc_soft, false,
+					                        "Surprise Me!", "Random game from your library", "ROLL", 1, &pal);
+				} else if (sys_map[i] == -3) {
+					char mg_badge[16];
+					snprintf(mg_badge, sizeof(mg_badge), "%d/%d", sys_counts[i], MINIGAME_COUNT);
+					fb_draw_tagged_menu_row(y0 + (i - start) * (row_h + 2), row_h, (i == sel),
+					                        "OS", ui_rgb(6, 95, 70), ui_rgb(110, 231, 183), false,
+					                        "IndigOS Games", "Originals & Scavenger Hunt", mg_badge,
+					                        sys_counts[i] == MINIGAME_COUNT ? 2 : 1, &pal);
+				} else {
+					int si = sys_map[i];
+					uint32_t tbg = ui_rgb(SYSTEMS[si].bg_r, SYSTEMS[si].bg_g, SYSTEMS[si].bg_b);
+					uint32_t tfg = ui_rgb(SYSTEMS[si].fg_r, SYSTEMS[si].fg_g, SYSTEMS[si].fg_b);
+					fb_draw_tagged_menu_row(y0 + (i - start) * (row_h + 2), row_h, (i == sel),
+					                        SYSTEMS[si].tag, tbg, tfg, false,
+					                        SYSTEMS[si].name, SYSTEMS[si].core_hint, cnt_str, 1, &pal);
+				}
 			}
-			print_pad(pad);
-			if (i == sel)
-				printf("  \033[1;37;45m > %-66.66s \033[0m\n", row);
-			else if (sys_map[i] == -1)
-				printf("     \033[1;33m%s\033[0m\n", row);
-			else
-				printf("     %s\n", row);
-		}
-		for (int i = end - start; i < vis; i++)
-			printf("\n");
 
-		if (nitems == 1) {
-			print_pad(pad);
-			printf("  \033[0;90mCopy ROMs into /roms/GBA, /roms/PS1, /roms/SNES, etc. to browse!\033[0m\n");
-		} else {
-			printf("\n");
+			if (nitems == 3) {
+				const char *tip = "Copy ROMs into /roms/GBA, /roms/PS1, /roms/SNES, etc. to browse!";
+				int tw = fb_measure_text(UI_FONT_SUB, tip);
+				fb_draw_text(UI_FONT_SUB, (g_ui.w - tw) / 2, g_ui.h - 86, tip, pal.txt_dim);
+			}
+
+			fb_draw_bottom_bar_bg(&pal);
+			int kx = 18;
+			kx = fb_draw_keycap(kx, g_ui.h - 33, "A", "Open", &pal);
+			fb_draw_keycap(kx, g_ui.h - 33, "B", "Back", &pal);
+			draw_vol_bri_right(&pal);
+			fb_ui_present();
 		}
-		print_pad(pad);
-		printf("\033[0;90m--------------------------------------------------------------------------\033[0m\n");
-		print_pad(pad);
-		printf("\033[0;37m        D-Pad: Move          A: Open System          B: Back              \033[0m\n");
-		fflush(stdout);
 
 		nav_event_t ev = wait_nav_event(fds, *pcount);
 		if (ev == EV_UP) {
 			sel = (sel + nitems - 1) % nitems;
 		} else if (ev == EV_DOWN) {
 			sel = (sel + 1) % nitems;
+		} else if (ev == EV_L) {
+			sel = (sel >= vis) ? (sel - vis) : 0;
+		} else if (ev == EV_R) {
+			sel = (sel + vis < nitems) ? (sel + vis) : (nitems - 1);
 		} else if (ev == EV_BACK) {
 			break;
 		} else if (ev == EV_CONFIRM) {
 			if (sys_map[sel] == -1)
 				browse_rom_list(fds, pcount, "Favorites", -1, true);
+			else if (sys_map[sel] == -2)
+				run_surprise_me(fds, pcount, -1);
+			else if (sys_map[sel] == -3)
+				run_builtin_games_menu(fds, *pcount);
 			else
 				browse_rom_list(fds, pcount, SYSTEMS[sys_map[sel]].name, sys_map[sel], false);
 		}
+	}
+}
+
+static int run_power_popup(int fds[MAX_INPUT_FDS], int count)
+{
+	/* Returns: 0 = Cancel, 1 = Power Off, 2 = Reboot */
+	int psel = 0; /* 0 = Power Off, 1 = Reboot, 2 = Cancel */
+	drain_inputs(fds, count);
+
+	while (1) {
+		if (fb_ui_open()) {
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			int bat_pct = -1;
+			bool chg = false;
+			read_bat_info(&bat_pct, &chg);
+
+			fb_clear(pal.bg);
+			fb_draw_top_bar("IndigOS", "Power Options", &pal,
+			                read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
+
+			int cw = 440, ch = 266;
+			int cx = (g_ui.w - cw) / 2, cy = (g_ui.h - ch) / 2 - 4;
+			fb_draw_rounded_box(cx - 3, cy - 3, cw + 6, ch + 6, 18, pal.row_hov, true, pal.accent, 2);
+			fb_draw_rounded_box(cx, cy, cw, ch, 16, pal.bar_bg, true, pal.accent, 2);
+
+			const char *hdr = "Power Options";
+			int hw = fb_measure_text(UI_FONT_TITLE, hdr);
+			fb_draw_text(UI_FONT_TITLE, cx + (cw - hw) / 2, cy + 20, hdr, pal.txt);
+
+			const char *sub = "Choose an option";
+			int sw = fb_measure_text(UI_FONT_SUB, sub);
+			fb_draw_text(UI_FONT_SUB, cx + (cw - sw) / 2, cy + 54, sub, pal.txt_dim);
+
+			const char *opts[3] = { "Power Off", "Reboot", "Cancel" };
+			for (int i = 0; i < 3; i++) {
+				int oy = cy + 92 + i * 54;
+				int ow = cw - 56, oh = 44;
+				int ox = cx + 28;
+				bool is_s = (i == psel);
+				uint32_t bg = is_s ? pal.row_hov : pal.pill_bg;
+				uint32_t bor = is_s ? pal.accent : pal.border;
+				uint32_t tc = (i == 0 && !is_s) ? pal.red : (is_s ? pal.txt : pal.txt_dim);
+				fb_draw_rounded_box(ox, oy, ow, oh, 10, bg, true, bor, is_s ? 2 : 1);
+				if (is_s)
+					fb_draw_rounded_box(ox, oy + 7, 5, oh - 14, 2, pal.acc_soft, true, 0, 0);
+				ui_font_id_t fid = is_s ? UI_FONT_ITEM_B : UI_FONT_ITEM;
+				int tw = fb_measure_text(fid, opts[i]);
+				int th = g_ui.fonts[fid].px_size;
+				fb_draw_text(fid, ox + (ow - tw) / 2, oy + (oh - th) / 2 - 1, opts[i], tc);
+			}
+
+			fb_draw_bottom_bar_bg(&pal);
+			int kx = 18;
+			kx = fb_draw_keycap(kx, g_ui.h - 33, "A", "Confirm", &pal);
+			fb_draw_keycap(kx, g_ui.h - 33, "B", "Cancel", &pal);
+			draw_vol_bri_right(&pal);
+			fb_ui_present();
+		}
+
+		nav_event_t ev = wait_nav_event(fds, count);
+		if (ev == EV_UP)
+			psel = (psel + 2) % 3;
+		else if (ev == EV_DOWN)
+			psel = (psel + 1) % 3;
+		else if (ev == EV_BACK)
+			return 0;
+		else if (ev == EV_CONFIRM) {
+			if (psel == 0) return 1;
+			if (psel == 1) return 2;
+			return 0;
+		}
+	}
+}
+
+static void show_welcome_v2_if_needed(int fds[MAX_INPUT_FDS], int count)
+{
+	if (access("/roms/config/welcomed_v2", F_OK) == 0)
+		return;
+
+	if (fb_ui_open()) {
+		const char *nums[3]  = { "1", "2", "3" };
+		const char *heads[3] = {
+			"In-Game Hotkeys",
+			"Make It Yours",
+			"Psst... Hidden Secrets!"
+		};
+		const char *desc[3] = {
+			"Hold MENU + X for Quick Menu, MENU + R1 to Save State, MENU + L1 to Load State, MENU + R2 for Fast Forward, and MENU + START to quit.",
+			"Open Settings for 6 Accent Themes (syncs RetroArch too!), 5 Boot Splashes or your own boot.jpg, Text Size, CPU Profiles & 12h/24h Clock.",
+			"5 original IndigOS Games are hidden as Easter eggs across the OS! Open Browse Games -> IndigOS Games to start the scavenger hunt!"
+		};
+
+		int sel = 0;
+		int scroll_tick = 0;
+		int last_axis_y = 0;
+		int bat_pct = -1;
+		bool chg = false;
+		int ram_mb = 0;
+		bool show_ram = read_retroarch_bool("memory_show");
+		int stat_tick = 0;
+
+		struct pollfd pfds[MAX_INPUT_FDS + 1];
+		for (int i = 0; i < count; i++) {
+			pfds[i].fd = fds[i];
+			pfds[i].events = POLLIN;
+		}
+		pfds[count].fd = STDIN_FILENO;
+		pfds[count].events = POLLIN;
+
+		drain_inputs(fds, count);
+
+		bool done = false;
+		while (!done) {
+			if (stat_tick % 30 == 0) {
+				read_bat_info(&bat_pct, &chg);
+				ram_mb = read_ram_used_mb();
+			}
+			stat_tick++;
+
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			fb_clear(pal.bg);
+			fb_draw_top_bar("IndigOS", INDIGOS_VERSION, &pal,
+			                show_ram, ram_mb, bat_pct, chg);
+
+			int cw = 564, ch = 348;
+			int cx = (g_ui.w - cw) / 2, cy = 68;
+			fb_draw_rounded_box(cx - 3, cy - 3, cw + 6, ch + 6, 18, pal.row_hov, true, pal.accent, 2);
+			fb_draw_rounded_box(cx, cy, cw, ch, 16, pal.bar_bg, true, pal.accent, 2);
+
+			/* Header with pixel handheld icon */
+			int tx = cx + 26;
+			if (g_ui.icon_rgba) {
+				fb_draw_icon_scaled(cx + 24, cy + 18, 2);
+				tx = cx + 24 + g_ui.icon_w * 2 + 16;
+			}
+			fb_draw_text(UI_FONT_TITLE, tx, cy + 18, "Welcome to IndigOS " INDIGOS_VERSION "!", pal.txt);
+			fb_draw_text(UI_FONT_SUB, tx, cy + 50, "Highlight a tip to read more, then press MENU!", pal.acc_soft);
+
+			fb_fill_rect(cx + 22, cy + 82, cw - 44, 1, pal.border);
+
+			int text_x = cx + 74;
+			int text_clip_x1 = cx + cw - 34;
+			int text_w = text_clip_x1 - text_x;
+
+			for (int i = 0; i < 3; i++) {
+				int ry = cy + 96 + i * 66;
+				bool is_sel = (i == sel);
+				uint32_t bor = (i == 2) ? pal.gold : (is_sel ? pal.accent : pal.border);
+				uint32_t bg  = is_sel ? pal.row_hov : pal.pill_bg;
+				fb_draw_rounded_box(cx + 22, ry, cw - 44, 56, 10, bg, true, bor, is_sel ? 2 : 1);
+				if (is_sel)
+					fb_draw_rounded_box(cx + 22, ry + 8, 5, 40, 2, (i == 2) ? pal.gold : pal.acc_soft, true, 0, 0);
+
+				uint32_t ncol = (i == 2) ? pal.gold : (is_sel ? pal.txt : pal.acc_soft);
+				fb_draw_rounded_box(cx + 34, ry + 14, 28, 28, 8, is_sel ? pal.pill_bg : pal.row_hov, true, ncol, 1);
+				int nw = fb_measure_text(UI_FONT_BADGE, nums[i]);
+				fb_draw_text(UI_FONT_BADGE, cx + 34 + (28 - nw) / 2, ry + 19, nums[i], ncol);
+
+				fb_draw_text(UI_FONT_ITEM_B, text_x, ry + 7, heads[i], (i == 2) ? pal.gold : pal.txt);
+
+				int full_w = fb_measure_text(UI_FONT_SUB, desc[i]);
+				if (is_sel && full_w > text_w) {
+					int max_off = full_w - text_w + 18;
+					int pause_start = 22;
+					int scroll_frames = (max_off + 1) / 2;
+					int pause_end = 30;
+					int cycle = pause_start + scroll_frames + pause_end;
+					int t = scroll_tick % cycle;
+					int off = 0;
+					if (t > pause_start) {
+						int st = t - pause_start;
+						off = st * 2;
+						if (off > max_off) off = max_off;
+					}
+					fb_draw_text_clipped(UI_FONT_SUB, text_x - off, ry + 32,
+					                     text_x, text_clip_x1, desc[i], pal.txt);
+				} else {
+					fb_draw_text_ellipsis(UI_FONT_SUB, text_x, ry + 32, text_w, desc[i],
+					                      is_sel ? pal.txt : pal.txt_dim);
+				}
+			}
+
+			const char *foot = "Press MENU to enter IndigOS";
+			int fw = fb_measure_text(UI_FONT_BADGE, foot);
+			fb_draw_text(UI_FONT_BADGE, cx + (cw - fw) / 2, cy + ch - 32, foot, pal.acc_soft);
+
+			fb_draw_bottom_bar_bg(&pal);
+			int kx = 18;
+			kx = fb_draw_keycap(kx, g_ui.h - 33, "UP/DN", "Select Tip", &pal);
+			fb_draw_keycap(kx, g_ui.h - 33, "MENU", "Continue", &pal);
+			draw_vol_bri_right(&pal);
+			fb_ui_present();
+
+			int r = poll(pfds, (nfds_t)(count + 1), 33);
+			scroll_tick++;
+			if (r <= 0)
+				continue;
+
+			for (int i = 0; i < count; i++) {
+				if (!(pfds[i].revents & POLLIN))
+					continue;
+				struct input_event ev;
+				while (read(fds[i], &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
+					if (ev.type == EV_KEY && ev.value == 1) {
+						if (ev.code == BTN_DPAD_UP || ev.code == KEY_UP) {
+							sel = (sel + 2) % 3;
+							scroll_tick = 0;
+						} else if (ev.code == BTN_DPAD_DOWN || ev.code == KEY_DOWN ||
+						           ev.code == BTN_EAST) {
+							sel = (sel + 1) % 3;
+							scroll_tick = 0;
+						} else if (ev.code == BTN_MODE || ev.code == KEY_ESC) {
+							done = true;
+						}
+					} else if (ev.type == EV_ABS && ev.code == ABS_Y) {
+						if (ev.value < -16000 && last_axis_y != -1) {
+							last_axis_y = -1;
+							sel = (sel + 2) % 3;
+							scroll_tick = 0;
+						} else if (ev.value > 16000 && last_axis_y != 1) {
+							last_axis_y = 1;
+							sel = (sel + 1) % 3;
+							scroll_tick = 0;
+						} else if (ev.value >= -8000 && ev.value <= 8000) {
+							last_axis_y = 0;
+						}
+					}
+				}
+			}
+
+			if (pfds[count].revents & POLLIN) {
+				unsigned char kch = 0;
+				if (read(STDIN_FILENO, &kch, 1) == 1) {
+					if (kch == 'w' || kch == 'k') { sel = (sel + 2) % 3; scroll_tick = 0; }
+					else if (kch == 's' || kch == 'j') { sel = (sel + 1) % 3; scroll_tick = 0; }
+					else if (kch == 27 || kch == 'q') done = true;
+				}
+			}
+		}
+		drain_inputs(fds, count);
+	}
+
+	mkdir("/roms/config", 0755);
+	write_text_file("/roms/config/welcomed_v2", "1\n");
+	sync();
+}
+
+static bool is_skip_boot_held(int fds[MAX_INPUT_FDS], int count)
+{
+	unsigned char bits[(KEY_MAX + 7) / 8];
+	for (int i = 0; i < count; i++) {
+		memset(bits, 0, sizeof(bits));
+		if (ioctl(fds[i], EVIOCGKEY(sizeof(bits)), bits) >= 0) {
+			if ((bits[BTN_SOUTH / 8] & (1u << (BTN_SOUTH % 8))) ||
+			    (bits[BTN_MODE / 8]  & (1u << (BTN_MODE % 8))))
+				return true;
+		}
+	}
+	return false;
+}
+
+static void launch_last_game(int fds[MAX_INPUT_FDS], int *count, const last_game_t *lg)
+{
+	if (!lg || !lg->valid || access(lg->rom_path, R_OK) != 0)
+		return;
+	if (lg->is_drastic) {
+		const char *drastic_bin = NULL;
+		const char *drastic_dir = NULL;
+		if (access("/roms/drastic/drastic", X_OK) == 0) {
+			drastic_bin = "/roms/drastic/drastic";
+			drastic_dir = "/roms/drastic";
+		} else if (access("/opt/drastic/drastic", X_OK) == 0) {
+			drastic_bin = "/opt/drastic/drastic";
+			drastic_dir = "/opt/drastic";
+		}
+		if (drastic_bin) {
+			write_text_file("/roms/config/last_engine", "drastic\n");
+			close_input_devices(fds, *count);
+			setenv("SDL_VIDEODRIVER", "kmsdrm", 1);
+			setenv("SDL_AUDIODRIVER", "dummy", 1);
+			setenv("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x1209/0x3500", 1);
+			const char *args[3] = { drastic_bin, lg->rom_path, NULL };
+			run_child(args, drastic_dir, "Resuming NDS game... :)", "/roms/drastic.log");
+			*count = open_input_devices(fds);
+			drain_inputs(fds, *count);
+		}
+	} else {
+		if (access(lg->core_path, R_OK) != 0)
+			return;
+		write_text_file("/roms/config/last_engine", "retroarch\n");
+		close_input_devices(fds, *count);
+		const char *cfg = (access("/roms/config/retroarch.cfg", R_OK) == 0)
+			? "/roms/config/retroarch.cfg"
+			: "/root/.config/retroarch/retroarch.cfg";
+		const char *args[8];
+		int n = 0;
+		args[n++] = "/usr/bin/retroarch";
+		if (access("/roms/debug", F_OK) == 0)
+			args[n++] = "--verbose";
+		args[n++] = "--config";
+		args[n++] = cfg;
+		args[n++] = "-L";
+		args[n++] = lg->core_path;
+		args[n++] = lg->rom_path;
+		args[n] = NULL;
+		run_child(args, "/roms", "Resuming last game... :)", NULL);
+		*count = open_input_devices(fds);
+		drain_inputs(fds, *count);
 	}
 }
 
@@ -2722,6 +3815,21 @@ int main(void)
 	int resume_idx = 0;
 	last_game_t recent[MAX_RECENT];
 	int nrecent = load_recent_games(recent);
+
+	show_welcome_v2_if_needed(fds, count);
+	minigames_check_reboot_unlock(fds, count);
+
+	/* Optional Boot to Last Game: runs at most once per real boot, hold B or MENU to skip */
+	if (access("/tmp/indigos-boot-resume-done", F_OK) != 0) {
+		write_text_file("/tmp/indigos-boot-resume-done", "1\n");
+		char blg[16] = "";
+		read_first_line("/roms/config/boot_last_game", blg, sizeof(blg));
+		if (blg[0] == '1' && nrecent > 0 && !is_skip_boot_held(fds, count)) {
+			launch_last_game(fds, &count, &recent[0]);
+			nrecent = load_recent_games(recent);
+			resume_idx = 0;
+		}
+	}
 
 	while (1) {
 		if (resume_idx >= nrecent)
@@ -2779,63 +3887,15 @@ int main(void)
 			}
 			case ACTION_RESUME: {
 				if (nrecent <= 0) {
-					int pad = center_pad(54);
-					printf("\033[2J\033[H\n\n");
-					print_pad(pad);
-					printf("\033[1;33mNo recently played game found yet.\033[0m\n\n");
-					print_pad(pad);
-					printf("Launch a game in RetroArch or DraStic first!\n");
-					wait_any_button(fds, count);
+					show_ui_notice(fds, count, "Resume",
+					               "No recently played game found yet.",
+					               "Launch a game in RetroArch or Browse Games first!");
 					drain_inputs(fds, count);
 					break;
 				}
-				last_game_t lg = recent[resume_idx];
-				if (lg.is_drastic) {
-					const char *drastic_bin = NULL;
-					const char *drastic_dir = NULL;
-					if (access("/roms/drastic/drastic", X_OK) == 0) {
-						drastic_bin = "/roms/drastic/drastic";
-						drastic_dir = "/roms/drastic";
-					} else if (access("/opt/drastic/drastic", X_OK) == 0) {
-						drastic_bin = "/opt/drastic/drastic";
-						drastic_dir = "/opt/drastic";
-					}
-					if (drastic_bin) {
-						write_text_file("/roms/config/last_engine", "drastic\n");
-						close_input_devices(fds, count);
-						setenv("SDL_VIDEODRIVER", "kmsdrm", 1);
-						setenv("SDL_AUDIODRIVER", "dummy", 1);
-						setenv("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x1209/0x3500", 1);
-						const char *args[3] = { drastic_bin, lg.rom_path, NULL };
-						run_child(args, drastic_dir, "Resuming NDS game... :)", "/roms/drastic.log");
-						nrecent = load_recent_games(recent);
-						resume_idx = 0;
-						count = open_input_devices(fds);
-						drain_inputs(fds, count);
-					}
-				} else {
-					write_text_file("/roms/config/last_engine", "retroarch\n");
-					close_input_devices(fds, count);
-					const char *cfg = (access("/roms/config/retroarch.cfg", R_OK) == 0)
-						? "/roms/config/retroarch.cfg"
-						: "/root/.config/retroarch/retroarch.cfg";
-					const char *args[8];
-					int n = 0;
-					args[n++] = "/usr/bin/retroarch";
-					if (access("/roms/debug", F_OK) == 0)
-						args[n++] = "--verbose";
-					args[n++] = "--config";
-					args[n++] = cfg;
-					args[n++] = "-L";
-					args[n++] = lg.core_path;
-					args[n++] = lg.rom_path;
-					args[n] = NULL;
-					run_child(args, "/roms", "Resuming last game... :)", NULL);
-					nrecent = load_recent_games(recent);
-					resume_idx = 0;
-					count = open_input_devices(fds);
-					drain_inputs(fds, count);
-				}
+				launch_last_game(fds, &count, &recent[resume_idx]);
+				nrecent = load_recent_games(recent);
+				resume_idx = 0;
 				break;
 			}
 			case ACTION_BROWSE:
@@ -2845,6 +3905,7 @@ int main(void)
 				drain_inputs(fds, count);
 				break;
 			case ACTION_DRASTIC: {
+				minigames_try_unlock(fds, count, MG_BLOCKS);
 				const char *drastic_bin = NULL;
 				const char *drastic_dir = NULL;
 				if (access("/roms/drastic/drastic", X_OK) == 0) {
@@ -2856,7 +3917,6 @@ int main(void)
 				}
 
 				if (drastic_bin) {
-					/* Simple NDS ROM picker from /roms/NDS */
 					char *roms[256];
 					int nroms = 0;
 					DIR *d = opendir("/roms/NDS");
@@ -2872,7 +3932,6 @@ int main(void)
 						}
 						closedir(d);
 					}
-					/* Sort alphabetically */
 					for (int a = 0; a < nroms; a++) {
 						for (int b = a + 1; b < nroms; b++) {
 							if (strcasecmp(roms[a], roms[b]) > 0) {
@@ -2887,37 +3946,50 @@ int main(void)
 					bool launch_it = (nroms == 0);
 					if (nroms > 0) {
 						int rsel = 0;
+						const int vis = 8;
 						drain_inputs(fds, count);
 						while (1) {
-							int pad = center_pad(74);
-							apply_theme(current_theme);
-							printf("\033[2J\033[H\n");
-							print_pad(pad);
-							printf("\033[1;35m==========================================================================\033[0m\n");
-							print_pad(pad);
-							printf("\033[1;37m                    DraStic  -  Select Nintendo DS Game                   \033[0m\n");
-							print_pad(pad);
-							printf("\033[1;35m==========================================================================\033[0m\n\n");
-							int start = (rsel >= 10) ? rsel - 9 : 0;
-							int end = (start + 14 < nroms) ? start + 14 : nroms;
-							for (int i = start; i < end; i++) {
-								print_pad(pad);
-								if (i == rsel)
-									printf("  \033[1;37;45m > %-66.66s \033[0m\n", roms[i]);
-								else
-									printf("     %.66s\n", roms[i]);
+							if (fb_ui_open()) {
+								ui_palette_t pal = ui_palette_for_theme(current_theme);
+								int bat_pct = -1;
+								bool chg = false;
+								read_bat_info(&bat_pct, &chg);
+								char sub_h[32];
+								snprintf(sub_h, sizeof(sub_h), "%d NDS games", nroms);
+								fb_clear(pal.bg);
+								fb_draw_top_bar("DraStic", sub_h, &pal,
+								                read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
+
+								int start = (rsel >= vis) ? rsel - (vis - 1) : 0;
+								int end = (start + vis < nroms) ? start + vis : nroms;
+								int y0 = 64, row_h = 44;
+								for (int i = start; i < end; i++) {
+									char lbl[128];
+									derive_label_from_path(roms[i], lbl, sizeof(lbl));
+									fb_draw_menu_row(y0 + (i - start) * (row_h + 2), row_h, (i == rsel),
+									                 lbl, "", "", 0, false, &pal);
+								}
+
+								fb_draw_bottom_bar_bg(&pal);
+								int kx = 18;
+								kx = fb_draw_keycap(kx, g_ui.h - 33, "A", "Launch", &pal);
+								kx = fb_draw_keycap(kx, g_ui.h - 33, "L1/R1", "Page", &pal);
+								fb_draw_keycap(kx, g_ui.h - 33, "B", "Back", &pal);
+								char pos[24];
+								snprintf(pos, sizeof(pos), "%d / %d", rsel + 1, nroms);
+								int pw = fb_measure_text(UI_FONT_BADGE, pos);
+								fb_draw_text(UI_FONT_BADGE, g_ui.w - 18 - pw, g_ui.h - 29, pos, pal.txt_dim);
+								fb_ui_present();
 							}
-							printf("\n");
-							print_pad(pad);
-							printf("\033[0;90m--------------------------------------------------------------------------\033[0m\n");
-							print_pad(pad);
-							printf("\033[0;37m             D-Pad: Move          A: Launch          B: Back              \033[0m\n");
-							fflush(stdout);
 							nav_event_t rev = wait_nav_event(fds, count);
 							if (rev == EV_UP)
 								rsel = (rsel + nroms - 1) % nroms;
 							else if (rev == EV_DOWN)
 								rsel = (rsel + 1) % nroms;
+							else if (rev == EV_L)
+								rsel = (rsel >= vis) ? (rsel - vis) : 0;
+							else if (rev == EV_R)
+								rsel = (rsel + vis < nroms) ? (rsel + vis) : (nroms - 1);
 							else if (rev == EV_BACK)
 								break;
 							else if (rev == EV_CONFIRM) {
@@ -2944,22 +4016,16 @@ int main(void)
 						setenv("SDL_AUDIODRIVER", "dummy", 1);
 						setenv("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x1209/0x3500", 1);
 						const char *args[3] = { drastic_bin, rom_path[0] ? rom_path : NULL, NULL };
-						run_child(args, drastic_dir, "Loading DraStic (NDS)... :)", "/roms/drastic.log");
+						run_child(args, drastic_dir, "Loading DraStic (NDS)...", "/roms/drastic.log");
 						nrecent = load_recent_games(recent);
 						resume_idx = 0;
 						count = open_input_devices(fds);
 						drain_inputs(fds, count);
 					}
 				} else {
-					int pad = center_pad(54);
-					printf("\033[2J\033[H\n\n");
-					print_pad(pad);
-					printf("\033[1;33mDraStic binary not installed yet.\033[0m\n\n");
-					print_pad(pad);
-					printf("Copy your aarch64 DraStic binary to:\n");
-					print_pad(pad);
-					printf("  /roms/drastic/drastic  or  /opt/drastic/drastic\n");
-					wait_any_button(fds, count);
+					show_ui_notice(fds, count, "DraStic",
+					               "DraStic binary not installed yet.",
+					               "Copy your aarch64 DraStic files into /roms/drastic/ to enable.");
 				}
 				break;
 			}
@@ -2971,30 +4037,25 @@ int main(void)
 				run_settings_menu(fds, count);
 				drain_inputs(fds, count);
 				break;
-			case ACTION_REBOOT: {
-				int pad = center_pad(30);
-				printf("\033[2J\033[H\n\n\n\n\n\n\n\n\n\n");
-				print_pad(pad);
-				printf("Rebooting RG35XX Pro...\n");
-				fflush(stdout);
-				sync();
-				if (system("/sbin/reboot") != 0) {
-					/* fallback */
+			case ACTION_POWER: {
+				int choice = run_power_popup(fds, count);
+				if (choice == 2) {
+					minigames_mark_reboot_pending();
+					draw_loading_screen("Rebooting IndigOS...");
+					sync();
+					if (system("/sbin/reboot") != 0) {
+						/* fallback */
+					}
+					sleep(5);
+				} else if (choice == 1) {
+					draw_loading_screen("Powering off IndigOS...");
+					sync();
+					if (system("/sbin/poweroff") != 0) {
+						/* fallback */
+					}
+					sleep(5);
 				}
-				sleep(5);
-				break;
-			}
-			case ACTION_POWEROFF: {
-				int pad = center_pad(30);
-				printf("\033[2J\033[H\n\n\n\n\n\n\n\n\n\n");
-				print_pad(pad);
-				printf("Powering off RG35XX Pro...\n");
-				fflush(stdout);
-				sync();
-				if (system("/sbin/poweroff") != 0) {
-					/* fallback */
-				}
-				sleep(5);
+				drain_inputs(fds, count);
 				break;
 			}
 			default:

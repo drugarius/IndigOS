@@ -113,7 +113,7 @@ case "$1" in
     ip addr flush dev wlan0 2>/dev/null || true
     ip link set wlan0 down 2>/dev/null || true
     rmmod rtw88_8821cs 2>/dev/null || true
-    echo "Wi-Fi & SSH/SFTP are OFF (0 battery draw)."
+    echo "Wi-Fi & SSH/SFTP are OFF."
     ;;
   status)
     IP=$(get_ip)

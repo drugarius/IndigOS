@@ -24,6 +24,6 @@ UPSTREAM OPEN-SOURCE COMPONENTS
 This Buildroot external tree builds and packages upstream open-source
 software including the Linux kernel (GPL-2.0), U-Boot (GPL-2.0), ARM
 Trusted Firmware (BSD-3-Clause), Buildroot (GPL-2.0), BusyBox (GPL-2.0),
-Mesa Panfrost (MIT), stb_image (MIT / Public Domain), RetroArch (GPL-3.0),
+Mesa Panfrost (MIT), stb_image & stb_truetype (MIT / Public Domain), RetroArch (GPL-3.0),
 and individual libretro cores. Each upstream component and patch remains
 governed by its own respective open-source license and copyright holders.
