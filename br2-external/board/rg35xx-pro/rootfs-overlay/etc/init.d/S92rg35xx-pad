@@ -3,6 +3,7 @@
 
 case "$1" in
   start)
+    [ -x /usr/bin/rg35xx-splash ] && /usr/bin/rg35xx-splash --bar-only 90 "Initializing gamepad & sticks..." >/dev/null 2>&1 || true
     start-stop-daemon -S -b -m -p /var/run/rg35xx-pad.pid -x /usr/bin/rg35xx-pad
     # Wait up to 2s for uinput virtual gamepad node before launcher starts
     i=0
@@ -15,6 +16,7 @@ case "$1" in
       usleep 100000 2>/dev/null || sleep 1
       i=$((i + 1))
     done
+    [ -x /usr/bin/rg35xx-splash ] && /usr/bin/rg35xx-splash --bar-only 100 "Starting IndigOS..." >/dev/null 2>&1 || true
     ;;
   stop)
     start-stop-daemon -K -q -p /var/run/rg35xx-pad.pid

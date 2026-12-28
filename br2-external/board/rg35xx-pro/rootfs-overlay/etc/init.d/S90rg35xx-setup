@@ -3,8 +3,10 @@
 
 case "$1" in
   start)
-    # Show friendly startup screen on the LCD while mounting ROMS and setting up zram
-    if [ -w /dev/tty1 ]; then
+    # Show graphical boot splash + live progress bar on /dev/fb0 (fallback to text splash)
+    if [ -x /usr/bin/rg35xx-splash ]; then
+      /usr/bin/rg35xx-splash 15 "Checking & mounting ROMS..." >/dev/null 2>&1 || true
+    elif [ -w /dev/tty1 ]; then
       printf '\033]P54B0082\033]PD8B5CF6\033[2J\033[H\n\n\n\n\n\n\n\n\n                     \033[1;35m+------------------------------------+\033[0m\n                     \033[1;35m|\033[0m                                    \033[1;35m|\033[0m\n                     \033[1;35m|\033[0m       \033[1;37mIndigOS  (RG35XX Pro)\033[0m        \033[1;35m|\033[0m\n                     \033[1;35m|\033[0m         \033[0;37mStarting up... :)\033[0m          \033[1;35m|\033[0m\n                     \033[1;35m|\033[0m                                    \033[1;35m|\033[0m\n                     \033[1;35m+------------------------------------+\033[0m\n' > /dev/tty1 2>/dev/null || true
     fi
 
@@ -18,6 +20,22 @@ case "$1" in
         fi
       done
     fi
+
+    # Cache splash & theme on rootfs so future boots show your exact splash even during fsck
+    [ -f /roms/config/theme ] && cp -f /roms/config/theme /etc/indigos-theme 2>/dev/null || true
+    [ -f /roms/config/splash ] && cp -f /roms/config/splash /etc/indigos-splash 2>/dev/null || true
+
+    # Restore saved fallback clock ONLY if hardware RTC lost power (year < 2020)
+    cur_yr=$(date +%Y 2>/dev/null || echo 1970)
+    if [ "$cur_yr" -lt 2020 ] 2>/dev/null && [ -f /roms/config/saved_time ]; then
+      st=$(cat /roms/config/saved_time 2>/dev/null || true)
+      if [ -n "$st" ] && [ "$st" -gt 1577836800 ] 2>/dev/null; then
+        date -u -s "@$st" >/dev/null 2>&1 || true
+        /sbin/hwclock -w >/dev/null 2>&1 || true
+      fi
+    fi
+
+    [ -x /usr/bin/rg35xx-splash ] && /usr/bin/rg35xx-splash 40 "Setting up folders & configs..." >/dev/null 2>&1 || true
 
     mkdir -p /roms/NES /roms/SNES /roms/Genesis /roms/PCE /roms/Dreamcast \
              /roms/GB /roms/GBC /roms/GBA /roms/NDS /roms/PS1 /roms/N64 /roms/PSP /roms/GameCube \
@@ -68,10 +86,26 @@ case "$1" in
     fi
     : > /roms/launcher.log 2>/dev/null || true
 
-    # Switch CPU governor from performance to schedutil (saves battery at idle, boosts to 1.5 GHz under load)
-    for gov in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
-      [ -w "$gov" ] && echo schedutil > "$gov" 2>/dev/null || true
-    done
+    # Apply saved CPU Power Profile (battery=1.0GHz, balanced=1.42GHz schedutil, performance=1.51GHz turbo)
+    cpu_prof="balanced"
+    [ -f /roms/config/cpu_profile ] && cpu_prof=$(cat /roms/config/cpu_profile 2>/dev/null || echo balanced)
+    case "$cpu_prof" in
+      performance)
+        [ -w /sys/devices/system/cpu/cpufreq/boost ] && echo 1 > /sys/devices/system/cpu/cpufreq/boost 2>/dev/null || true
+        [ -w /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq ] && echo 1512000 > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+        [ -w /sys/devices/system/cpu/cpufreq/policy0/scaling_governor ] && echo performance > /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null || true
+        ;;
+      battery)
+        [ -w /sys/devices/system/cpu/cpufreq/policy0/scaling_governor ] && echo schedutil > /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null || true
+        [ -w /sys/devices/system/cpu/cpufreq/boost ] && echo 0 > /sys/devices/system/cpu/cpufreq/boost 2>/dev/null || true
+        [ -w /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq ] && echo 1008000 > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+        ;;
+      *)
+        [ -w /sys/devices/system/cpu/cpufreq/policy0/scaling_governor ] && echo schedutil > /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null || true
+        [ -w /sys/devices/system/cpu/cpufreq/boost ] && echo 0 > /sys/devices/system/cpu/cpufreq/boost 2>/dev/null || true
+        [ -w /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq ] && echo 1416000 > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+        ;;
+    esac
 
     # Keep Wi-Fi OFF at boot (0 battery/RAM overhead; toggle ON anytime in launcher)
     ip link set wlan0 down 2>/dev/null || true
@@ -123,6 +157,7 @@ case "$1" in
     sync
 
     # Enable 512 MB LZ4 zram swap to protect 1 GB RAM in N64/PSP
+    [ -x /usr/bin/rg35xx-splash ] && /usr/bin/rg35xx-splash --bar-only 65 "Enabling 512 MB zram swap..." >/dev/null 2>&1 || true
     if [ -b /dev/zram0 ] && [ -w /sys/block/zram0/disksize ]; then
       echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
       echo 536870912 > /sys/block/zram0/disksize
@@ -130,6 +165,7 @@ case "$1" in
     fi
 
     # Unmute Allwinner H616 codec speaker/headphone controls
+    [ -x /usr/bin/rg35xx-splash ] && /usr/bin/rg35xx-splash --bar-only 80 "Initializing audio & volume..." >/dev/null 2>&1 || true
     amixer cset name='DAC Playback Switch' on,on >/dev/null 2>&1 || true
     amixer cset name='DAC Playback Volume' 60 >/dev/null 2>&1 || true
     amixer cset name='Line Out Playback Volume' "$saved_vol" >/dev/null 2>&1 || true

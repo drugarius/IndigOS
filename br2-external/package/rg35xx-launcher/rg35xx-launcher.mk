@@ -13,6 +13,8 @@ define RG35XX_LAUNCHER_BUILD_CMDS
 		$(@D)/rg35xx-launcher.c -o $(@D)/rg35xx-launcher
 	$(TARGET_CC) $(TARGET_CFLAGS) -Wall -Wextra -O2 \
 		$(@D)/rg35xx-pad.c -o $(@D)/rg35xx-pad
+	$(TARGET_CC) $(TARGET_CFLAGS) -Wall -Wextra -O2 \
+		$(@D)/rg35xx-splash.c -lm -o $(@D)/rg35xx-splash
 endef
 
 define RG35XX_LAUNCHER_INSTALL_TARGET_CMDS
@@ -20,6 +22,8 @@ define RG35XX_LAUNCHER_INSTALL_TARGET_CMDS
 		$(TARGET_DIR)/usr/bin/rg35xx-launcher
 	$(INSTALL) -D -m 0755 $(@D)/rg35xx-pad \
 		$(TARGET_DIR)/usr/bin/rg35xx-pad
+	$(INSTALL) -D -m 0755 $(@D)/rg35xx-splash \
+		$(TARGET_DIR)/usr/bin/rg35xx-splash
 endef
 
 $(eval $(generic-package))
