@@ -150,6 +150,8 @@ See **[TECHNICAL.md](TECHNICAL.md)** for the full kernel, GPU, Device Tree, patc
 
 IndigOS started as a personal learning project to figure out how Linux handheld OSes are built from scratch — using AI coding assistance along the way to help write the custom C apps, untangle configs, and track down hardware bugs. Every feature, button fix, and release image is tested directly on my own Anbernic RG35XX PRO.
 
+**Need Help or Found a Bug?** Run into a snag, have a question, or want to share an idea? Open a post in [GitHub Issues](../../issues) and I'll do my best to help!
+
 **Credits:** Huge thanks to ROCKNIX, Linux, U-Boot, ARM Trusted Firmware, Buildroot, Mesa Panfrost, stb_image & stb_truetype, and RetroArch / libretro.
 
 **Legal Disclaimer & No Warranty:** IndigOS, its source tree, and any release images are provided "AS IS" without warranty of any kind. Flashing or running custom firmware (including custom boot splashes or extra downloaded cores) is done at your own risk — always back up your SD card and saves first. No game ROMs, console BIOS/firmware files, proprietary stock OS files, or closed-source binaries are included. Piracy is not supported; users are responsible for supplying legally owned software. Not affiliated with or endorsed by Anbernic, Allwinner, Nintendo, Sony, or any other trademark holder.
