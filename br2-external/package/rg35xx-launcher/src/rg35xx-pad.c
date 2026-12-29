@@ -330,7 +330,11 @@ static int32_t scale_axis(int raw, int center)
 	if (diff > -deadzone && diff < deadzone)
 		return 0;
 
-	int span = (diff > 0) ? (4095 - center) : center;
+	int span;
+	if (center < 0)
+		span = (diff > 0) ? (-center) : (4095 + center);
+	else
+		span = (diff > 0) ? (4095 - center) : center;
 	if (span < 800)
 		span = 1600;
 
@@ -397,15 +401,21 @@ int main(void)
 	if (pwr_fd >= 0)
 		ioctl(pwr_fd, EVIOCGRAB, (void *)1);
 
-	/* Read real resting hardware stick centers via EVIOCGABS (clamped to sane resting band 1750..2350) */
-	int center[4] = { 2048, 2048, 2048, 2048 };
+	/* Read real resting hardware stick centers via EVIOCGABS (supports both 0..4096 and -4096..0) */
+	int center[4] = { 2048, 2048, -2048, 2048 };
 	int32_t last_scaled[4] = { 0, 0, 0, 0 };
 	if (joy_fd >= 0) {
 		for (int i = 0; i < 4; i++) {
 			struct input_absinfo abs;
-			if (ioctl(joy_fd, EVIOCGABS(GAMEPAD_AXES[i]), &abs) == 0 &&
-			    abs.value >= 1750 && abs.value <= 2350) {
-				center[i] = abs.value;
+			if (ioctl(joy_fd, EVIOCGABS(GAMEPAD_AXES[i]), &abs) == 0) {
+				if ((abs.value >= 1650 && abs.value <= 2450) ||
+				    (abs.value <= -1650 && abs.value >= -2450)) {
+					center[i] = abs.value;
+				} else if (abs.minimum < 0) {
+					center[i] = -2048;
+				} else {
+					center[i] = 2048;
+				}
 			}
 		}
 	}
@@ -476,7 +486,7 @@ int main(void)
 				struct input_absinfo abs;
 				if (ioctl(joy_fd, EVIOCGABS(GAMEPAD_AXES[i]), &abs) == 0) {
 					int32_t real_scaled = scale_axis(abs.value, center[i]);
-					if (i == 1 || i == 3)
+					if (i == 1 || i == 2)
 						real_scaled = -real_scaled;
 					if (real_scaled == 0) {
 						last_scaled[i] = 0;
@@ -538,10 +548,10 @@ int main(void)
 					else if (ev.code == ABS_RX) idx = 2;
 					else if (ev.code == ABS_RY) idx = 3;
 					if (idx >= 0) {
-						if (ev.value < 0 || ev.value > 4096)
+						if (ev.value < -4096 || ev.value > 4096)
 							continue;
 						int32_t scaled = scale_axis(ev.value, center[idx]);
-						if (idx == 1 || idx == 3)
+						if (idx == 1 || idx == 2)
 							scaled = -scaled;
 						int32_t delta = scaled - last_scaled[idx];
 						if (delta < 0) delta = -delta;

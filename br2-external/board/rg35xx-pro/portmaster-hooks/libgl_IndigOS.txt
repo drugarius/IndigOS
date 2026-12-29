@@ -1,0 +1,34 @@
+#!/bin/bash
+#
+# IndigOS GL4ES / Panfrost KMSDRM setup
+#
+
+export LIBGL_ES=2
+export LIBGL_GL=21
+export LIBGL_FB=4
+
+# Allwinner H700 exposes GPU (panfrost) as card0 and display-engine (sun4i-drm) as card1.
+if [ -e "/dev/dri/by-path/platform-display-engine-card" ]; then
+  export LIBGL_DRMCARD="$(readlink -f /dev/dri/by-path/platform-display-engine-card)"
+elif [ -e "/dev/dri/card1" ]; then
+  export LIBGL_DRMCARD="/dev/dri/card1"
+elif [ ! -e "/dev/dri/card0" ]; then
+  export LIBGL_FB=2
+fi
+
+# SDL2 kmsdrm owns the display, gl4es must not open its own gbm output
+if [ "${SDL_VIDEODRIVER}" = "kmsdrm" ]; then
+  export LIBGL_FB=0
+fi
+
+if [ -d "$PWD/gl4es.$DEVICE_ARCH" ]; then
+  export LD_LIBRARY_PATH="$PWD/gl4es.$DEVICE_ARCH:$LD_LIBRARY_PATH"
+elif [ -d "$PWD/gl4es" ]; then
+  export LD_LIBRARY_PATH="$PWD/gl4es:$LD_LIBRARY_PATH"
+fi
+
+if [ -d "$PWD/libs.$DEVICE_ARCH" ]; then
+  export LD_LIBRARY_PATH="$PWD/libs.$DEVICE_ARCH:$LD_LIBRARY_PATH"
+elif [ -d "$PWD/libs" ]; then
+  export LD_LIBRARY_PATH="$PWD/libs:$LD_LIBRARY_PATH"
+fi

@@ -1,0 +1,23 @@
+#!/bin/bash
+export LIBGL_DRIVERS_PATH=/usr/lib/dri
+export SDL_VIDEODRIVER=kmsdrm
+export SDL_AUDIODRIVER=alsa
+export SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x1209/0x3500
+export SDL_GAMECONTROLLERCONFIG_FILE="$controlfolder/indigos_gamecontrollerdb.txt"
+export SDLDBFILE="$controlfolder/indigos_gamecontrollerdb.txt"
+export ANALOG_STICKS="2"
+export ANALOGSTICKS="2"
+
+get_controls() {
+    ANALOGSTICKS="2"
+    LOWRES="N"
+    DEVICE="03004cf7091200000035000001000000"
+    param_device="anbernic"
+    cp "$controlfolder/indigos_gamecontrollerdb.txt" /tmp/gamecontrollerdb.txt
+    export SDL_GAMECONTROLLERCONFIG_FILE="/tmp/gamecontrollerdb.txt"
+    sdl_controllerconfig="$(< "$SDL_GAMECONTROLLERCONFIG_FILE")"
+}
+
+pm_platform_helper() {
+    pm_message_close
+}

@@ -80,6 +80,20 @@ case "$1" in
       cp -r /usr/share/dolphin-sys/* "/roms/system/dolphin-emu/Sys/" 2>/dev/null || true
     fi
 
+    # PortMaster Edition only: seed 1-click official installer and keep IndigOS hooks synced
+    if [ -d /usr/share/indigos-portmaster ]; then
+      mkdir -p /roms/ports
+      if [ -d /roms/ports/PortMaster ]; then
+        mkdir -p /roms/ports/PortMaster/indigos /roms/ports/PortMaster/tmp
+        cp -f /usr/share/indigos-portmaster/mod_IndigOS.txt /roms/ports/PortMaster/ 2>/dev/null || true
+        cp -f /usr/share/indigos-portmaster/indigos_gamecontrollerdb.txt /roms/ports/PortMaster/ 2>/dev/null || true
+        cp -f /usr/share/indigos-portmaster/libgl_IndigOS.txt /roms/ports/PortMaster/ 2>/dev/null || true
+        cp -f /usr/share/indigos-portmaster/launch_hooks.txt /roms/ports/PortMaster/indigos/ 2>/dev/null || true
+      elif [ ! -f /roms/ports/PortMaster.sh ] && [ ! -f /roms/ports/Install_PortMaster.sh ]; then
+        cp -f /usr/share/indigos-portmaster/Install_PortMaster.sh /roms/ports/Install_PortMaster.sh 2>/dev/null || true
+      fi
+    fi
+
     # Rotate launcher.log on each boot so it never grows unbounded
     if [ -f /roms/launcher.log ]; then
       mv -f /roms/launcher.log /roms/launcher.log.old 2>/dev/null || true

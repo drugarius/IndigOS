@@ -1,0 +1,14 @@
+#!/bin/bash
+# IndigOS PortMaster launch hooks (clean KMSDRM handoff + SD card TMPDIR)
+mkdir -p "$controlfolder/tmp"
+export TMPDIR="$controlfolder/tmp"
+
+pm_launch_pre_gui() {
+    # Ensure pmsplash (love.aarch64) releases KMSDRM master before pugwash starts
+    if [ -n "${PMSPLASH_PID:-}" ]; then
+        kill "$PMSPLASH_PID" 2>/dev/null || true
+        wait "$PMSPLASH_PID" 2>/dev/null || true
+    fi
+    pkill -f "love.aarch64" 2>/dev/null || true
+    sleep 0.2
+}

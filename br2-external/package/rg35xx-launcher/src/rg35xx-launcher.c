@@ -27,7 +27,7 @@
 static int g_total_roms_cached = -1;
 static int count_all_roms(void);
 
-#define INDIGOS_VERSION "v2.0"
+#define INDIGOS_VERSION "v2.1"
 #define MAX_INPUT_FDS 16
 #define MAX_RECENT 5
 
@@ -1073,7 +1073,8 @@ static void draw_loading_screen(const char *label)
 		/* Use big theme-tinted RetroArch Space Invader logo when launching RetroArch / games;
 		 * use 3x crisp pixel IndigOS handheld logo for Reboot / Power Off / DraStic! */
 		bool use_indigos_icon = (strstr(label, "Reboot") || strstr(label, "Power") ||
-		                         strstr(label, "DraStic") || strstr(label, "NDS"));
+		                         strstr(label, "DraStic") || strstr(label, "NDS") ||
+		                         strstr(label, "Port"));
 		if (!use_indigos_icon && g_ui.ra_rgba) {
 			fb_draw_retroarch_logo(cx + cw / 2, cy + 84, 128, pal.acc_soft);
 		} else if (g_ui.icon_rgba) {
@@ -3358,14 +3359,211 @@ static void browse_rom_list(int fds[MAX_INPUT_FDS], int *pcount,
 		free(paths[i]);
 }
 
+static bool has_portmaster_script(char *out, size_t sz)
+{
+	if (access("/roms/ports/PortMaster.sh", R_OK) == 0) {
+		if (out && sz) snprintf(out, sz, "/roms/ports/PortMaster.sh");
+		return true;
+	}
+	if (access("/roms/ports/PortMaster/PortMaster.sh", R_OK) == 0) {
+		if (out && sz) snprintf(out, sz, "/roms/ports/PortMaster/PortMaster.sh");
+		return true;
+	}
+	return false;
+}
+
+static int count_ports_entries(bool *has_pm_out)
+{
+	bool has_pm = has_portmaster_script(NULL, 0);
+	if (has_pm_out) *has_pm_out = has_pm;
+	int n = 0;
+	DIR *d = opendir("/roms/ports");
+	if (d) {
+		struct dirent *e;
+		while ((e = readdir(d)) != NULL) {
+			if (e->d_name[0] == '.') continue;
+			size_t len = strlen(e->d_name);
+			if (len > 3 && strcasecmp(e->d_name + len - 3, ".sh") == 0) {
+				if (strcasecmp(e->d_name, "PortMaster.sh") == 0)
+					continue;
+				n++;
+			}
+		}
+		closedir(d);
+	}
+	return n;
+}
+
+static void launch_port_script(int fds[MAX_INPUT_FDS], int *pcount,
+                               const char *script_path, const char *display_name)
+{
+	close_input_devices(fds, *pcount);
+	setenv("HOME", "/root", 1);
+	setenv("SDL_VIDEODRIVER", "kmsdrm", 1);
+	setenv("SDL_AUDIODRIVER", "alsa", 1);
+	setenv("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x1209/0x3500", 1);
+	setenv("LIBGL_DRIVERS_PATH", "/usr/lib/dri", 1);
+	setenv("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt", 1);
+	setenv("REQUESTS_CA_BUNDLE", "/etc/ssl/certs/ca-certificates.crt", 1);
+	setenv("ANALOG_STICKS", "2", 1);
+	setenv("ANALOGSTICKS", "2", 1);
+
+	const char *shell = (access("/bin/bash", X_OK) == 0) ? "/bin/bash" : "/bin/sh";
+	char msg[96];
+	if (strstr(display_name, "PortMaster"))
+		snprintf(msg, sizeof(msg), "Loading PortMaster...");
+	else
+		snprintf(msg, sizeof(msg), "Launching Port: %.22s...", display_name);
+	const char *args[3] = { shell, script_path, NULL };
+	run_child(args, "/roms/ports", msg, "/roms/portmaster.log");
+
+	*pcount = open_input_devices(fds);
+	drain_inputs(fds, *pcount);
+}
+
+static int cmp_str_ci(const void *a, const void *b)
+{
+	return strcasecmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static void run_ports_menu(int fds[MAX_INPUT_FDS], int *pcount)
+{
+	int sel = 0;
+	const int vis = 8;
+	drain_inputs(fds, *pcount);
+
+	while (1) {
+		char *scripts[256];
+		char *names[256];
+		bool is_pm[256];
+		int n = 0;
+
+		char pm_path[256] = "";
+		if (has_portmaster_script(pm_path, sizeof(pm_path))) {
+			scripts[n] = strdup(pm_path);
+			names[n] = strdup("PortMaster");
+			is_pm[n] = true;
+			n++;
+		}
+
+		char *port_files[255];
+		int np = 0;
+		DIR *d = opendir("/roms/ports");
+		if (d) {
+			struct dirent *e;
+			while ((e = readdir(d)) != NULL && np < 255) {
+				if (e->d_name[0] == '.') continue;
+				size_t len = strlen(e->d_name);
+				if (len > 3 && strcasecmp(e->d_name + len - 3, ".sh") == 0) {
+					if (strcasecmp(e->d_name, "PortMaster.sh") == 0)
+						continue;
+					port_files[np++] = strdup(e->d_name);
+				}
+			}
+			closedir(d);
+		}
+		if (np > 1)
+			qsort(port_files, (size_t)np, sizeof(char *), cmp_str_ci);
+
+		for (int i = 0; i < np && n < 256; i++) {
+			char full[512];
+			snprintf(full, sizeof(full), "/roms/ports/%s", port_files[i]);
+			char lbl[128];
+			snprintf(lbl, sizeof(lbl), "%s", port_files[i]);
+			size_t ll = strlen(lbl);
+			if (ll > 3) lbl[ll - 3] = '\0';
+			scripts[n] = strdup(full);
+			names[n] = strdup(lbl);
+			is_pm[n] = false;
+			n++;
+			free(port_files[i]);
+		}
+
+		if (n == 0) {
+			show_ui_notice(fds, *pcount, "PortMaster & Ports",
+			               "No ports installed in /roms/ports/ yet.",
+			               "Install PortMaster or copy .sh ports into /roms/ports/.");
+			break;
+		}
+		if (sel >= n) sel = n - 1;
+
+		if (fb_ui_open()) {
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			int bat_pct = -1;
+			bool chg = false;
+			read_bat_info(&bat_pct, &chg);
+
+			char sub_h[32];
+			int game_cnt = n - (is_pm[0] ? 1 : 0);
+			snprintf(sub_h, sizeof(sub_h), "%d port%s", game_cnt, game_cnt == 1 ? "" : "s");
+			fb_clear(pal.bg);
+			fb_draw_top_bar("PortMaster", sub_h, &pal,
+			                read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
+
+			int start = (sel >= vis) ? sel - (vis - 1) : 0;
+			int end = (start + vis < n) ? start + vis : n;
+			int y0 = 64, row_h = 44;
+			for (int i = start; i < end; i++) {
+				if (is_pm[i]) {
+					fb_draw_tagged_menu_row(y0 + (i - start) * (row_h + 2), row_h, (i == sel),
+					                        "PM", ui_rgb(92, 22, 84), ui_rgb(244, 143, 220), false,
+					                        "PortMaster", "Browse & download ports (Wi-Fi)", "APP", 1, &pal);
+				} else {
+					fb_draw_tagged_menu_row(y0 + (i - start) * (row_h + 2), row_h, (i == sel),
+					                        "PORT", ui_rgb(56, 30, 92), ui_rgb(196, 165, 255), false,
+					                        names[i], "", "PLAY", 2, &pal);
+				}
+			}
+
+			fb_draw_bottom_bar_bg(&pal);
+			int kx = 18;
+			kx = fb_draw_keycap(kx, g_ui.h - 33, "A", "Launch", &pal);
+			kx = fb_draw_keycap(kx, g_ui.h - 33, "L1/R1", "Page", &pal);
+			fb_draw_keycap(kx, g_ui.h - 33, "B", "Back", &pal);
+			draw_vol_bri_right(&pal);
+			fb_ui_present();
+		}
+
+		nav_event_t ev = wait_nav_event(fds, *pcount);
+		char chosen_script[512] = "";
+		char chosen_name[128] = "";
+		bool do_launch = false;
+
+		if (ev == EV_UP)
+			sel = (sel + n - 1) % n;
+		else if (ev == EV_DOWN)
+			sel = (sel + 1) % n;
+		else if (ev == EV_L)
+			sel = (sel >= vis) ? (sel - vis) : 0;
+		else if (ev == EV_R)
+			sel = (sel + vis < n) ? (sel + vis) : (n - 1);
+		else if (ev == EV_BACK) {
+			for (int i = 0; i < n; i++) { free(scripts[i]); free(names[i]); }
+			break;
+		} else if (ev == EV_CONFIRM) {
+			snprintf(chosen_script, sizeof(chosen_script), "%s", scripts[sel]);
+			snprintf(chosen_name, sizeof(chosen_name), "%s", names[sel]);
+			do_launch = true;
+		}
+
+		for (int i = 0; i < n; i++) {
+			free(scripts[i]);
+			free(names[i]);
+		}
+
+		if (do_launch)
+			launch_port_script(fds, pcount, chosen_script, chosen_name);
+	}
+}
+
 static void run_game_browser(int fds[MAX_INPUT_FDS], int *pcount)
 {
 	int sel = 0;
 	drain_inputs(fds, *pcount);
 
 	while (1) {
-		int sys_map[SYSTEM_COUNT + 3];
-		int sys_counts[SYSTEM_COUNT + 3];
+		int sys_map[SYSTEM_COUNT + 4];
+		int sys_counts[SYSTEM_COUNT + 4];
 		int nitems = 0;
 		int total_roms = 0;
 
@@ -3383,9 +3581,17 @@ static void run_game_browser(int fds[MAX_INPUT_FDS], int *pcount)
 		sys_counts[nitems] = 0;
 		nitems++;
 
-		sys_map[nitems] = -3; /* Built-In Games */
+		sys_map[nitems] = -3; /* IndigOS Games */
 		sys_counts[nitems] = mg_count_unlocked();
 		nitems++;
+
+		bool has_pm = false;
+		int nports = count_ports_entries(&has_pm);
+		if (has_pm || nports > 0) {
+			sys_map[nitems] = -4; /* PortMaster & Ports */
+			sys_counts[nitems] = nports;
+			nitems++;
+		}
 
 		for (int i = 0; i < SYSTEM_COUNT; i++) {
 			int c = count_system_roms(i);
@@ -3433,6 +3639,15 @@ static void run_game_browser(int fds[MAX_INPUT_FDS], int *pcount)
 					                        "OS", ui_rgb(6, 95, 70), ui_rgb(110, 231, 183), false,
 					                        "IndigOS Games", "Originals & Scavenger Hunt", mg_badge,
 					                        sys_counts[i] == MINIGAME_COUNT ? 2 : 1, &pal);
+				} else if (sys_map[i] == -4) {
+					char pm_badge[16];
+					if (sys_counts[i] > 0)
+						snprintf(pm_badge, sizeof(pm_badge), "%d", sys_counts[i]);
+					else
+						snprintf(pm_badge, sizeof(pm_badge), "APP");
+					fb_draw_tagged_menu_row(y0 + (i - start) * (row_h + 2), row_h, (i == sel),
+					                        "PM", ui_rgb(92, 22, 84), ui_rgb(244, 143, 220), false,
+					                        "PortMaster & Ports", "Native PC & indie ports", pm_badge, 1, &pal);
 				} else {
 					int si = sys_map[i];
 					uint32_t tbg = ui_rgb(SYSTEMS[si].bg_r, SYSTEMS[si].bg_g, SYSTEMS[si].bg_b);
@@ -3475,6 +3690,8 @@ static void run_game_browser(int fds[MAX_INPUT_FDS], int *pcount)
 				run_surprise_me(fds, pcount, -1);
 			else if (sys_map[sel] == -3)
 				run_builtin_games_menu(fds, *pcount);
+			else if (sys_map[sel] == -4)
+				run_ports_menu(fds, pcount);
 			else
 				browse_rom_list(fds, pcount, SYSTEMS[sys_map[sel]].name, sys_map[sel], false);
 		}
