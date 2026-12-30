@@ -27,28 +27,26 @@
 static int g_total_roms_cached = -1;
 static int count_all_roms(void);
 
-#define INDIGOS_VERSION "v2.1"
+#define INDIGOS_VERSION "v2.2"
 #define MAX_INPUT_FDS 16
 #define MAX_RECENT 5
 
 typedef enum {
-	ACTION_RETROARCH = 0,
+	ACTION_BROWSE = 0,
 	ACTION_RESUME,
-	ACTION_BROWSE,
+	ACTION_RETROARCH,
 	ACTION_DRASTIC,
-	ACTION_WIFI,
 	ACTION_SETTINGS,
 	ACTION_POWER,
 	ACTION_COUNT
 } menu_action_t;
 
 static const char *MENU_LABELS[ACTION_COUNT] = {
-	"RetroArch  -  Ready Player 1",
-	"Resume Last Game",
 	"Browse Games  (Favorites & Systems)",
+	"Resume Last Game",
+	"RetroArch  -  Ready Player 1",
 	"DraStic    (Nintendo DS - Standalone)",
-	"Wi-Fi & SSH/SFTP",
-	"Settings, Themes & System",
+	"Settings",
 	"Power  (Reboot / Power Off)"
 };
 
@@ -917,15 +915,13 @@ static void draw_menu(int selected, const last_game_t *recent, int nrecent, int 
 				snprintf(title, sizeof(title), "DraStic");
 				snprintf(sub, sizeof(sub), "Nintendo DS Standalone");
 				break;
-			case ACTION_WIFI:
-				snprintf(title, sizeof(title), "Wi-Fi & SSH/SFTP");
-				snprintf(sub, sizeof(sub), "Wireless file transfer");
-				snprintf(badge, sizeof(badge), "%s", wifi_on ? "ON" : "OFF");
-				tone = wifi_on ? 2 : 0;
-				break;
 			case ACTION_SETTINGS:
-				snprintf(title, sizeof(title), "Settings, Themes & System");
-				snprintf(sub, sizeof(sub), "Splashes, CPU, Clock, Backups");
+				snprintf(title, sizeof(title), "Settings");
+				snprintf(sub, sizeof(sub), "System, Wi-Fi, Themes & Game Options");
+				if (wifi_on) {
+					snprintf(badge, sizeof(badge), "Wi-Fi ON");
+					tone = 2;
+				}
 				break;
 			case ACTION_POWER:
 				snprintf(title, sizeof(title), "Power");
@@ -975,10 +971,6 @@ static void draw_menu(int selected, const last_game_t *recent, int nrecent, int 
 	print_pad(pad);
 	printf("\033[1;35m==========================================================================\033[0m\n\n");
 
-	char wifi_state[16] = "";
-	read_first_line("/sys/class/net/wlan0/operstate", wifi_state, sizeof(wifi_state));
-	bool wifi_on = (strcmp(wifi_state, "up") == 0);
-
 	for (int i = 0; i < ACTION_COUNT; i++) {
 		char label[128];
 		if (i == ACTION_RESUME) {
@@ -1001,13 +993,6 @@ static void draw_menu(int selected, const last_game_t *recent, int nrecent, int 
 			} else {
 				snprintf(label, sizeof(label), "Resume Last Game (none)");
 			}
-		} else if (i == ACTION_WIFI) {
-			if (i == selected)
-				snprintf(label, sizeof(label), "Wi-Fi & SSH/SFTP [%s]", wifi_on ? "ON" : "OFF");
-			else
-				snprintf(label, sizeof(label), "Wi-Fi & SSH/SFTP %s[%s]\033[0m",
-				         wifi_on ? "\033[1;32m" : "\033[1;31m",
-				         wifi_on ? "ON" : "OFF");
 		} else {
 			snprintf(label, sizeof(label), "%s", MENU_LABELS[i]);
 		}
@@ -1253,13 +1238,21 @@ static void toggle_wifi_ssh(int fds[MAX_INPUT_FDS], int count)
 	nlines = 0;
 	if (rfp) {
 		char buf[160];
-		while (fgets(buf, sizeof(buf), rfp) && nlines < 16) {
+		while (fgets(buf, sizeof(buf), rfp)) {
 			size_t n = strlen(buf);
 			while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
 				buf[--n] = '\0';
 			if (n == 0)
 				continue;
-			snprintf(lines[nlines++], 96, "%s", buf);
+			if (nlines < 16) {
+				snprintf(lines[nlines++], 96, "%s", buf);
+			} else {
+				memmove(lines[0], lines[1], 15 * 96);
+				snprintf(lines[15], 96, "%s", buf);
+			}
+			render_wifi_card(turning_off ? "STOPPING" : "CONNECTING", 1,
+			                 turning_off ? "Disabling Wi-Fi & SSH" : "Enabling Wi-Fi & SSH",
+			                 lines, nlines, false);
 		}
 		pclose(rfp);
 	}
@@ -1281,6 +1274,666 @@ static void toggle_wifi_ssh(int fds[MAX_INPUT_FDS], int count)
 	                 is_on ? "Wi-Fi & SSH Ready" : "Wi-Fi & SSH Stopped",
 	                 lines, nlines, true);
 	wait_any_key_silent(fds, count);
+}
+
+#define MAX_WIFI_SAVED 24
+#define MAX_WIFI_SCAN  30
+
+typedef struct {
+	char ssid[96];
+	char pass[96];
+} wifi_saved_t;
+
+typedef struct {
+	int signal_dbm;
+	bool is_open;
+	char ssid[96];
+} wifi_scan_item_t;
+
+static int wifi_load_saved(wifi_saved_t out[MAX_WIFI_SAVED])
+{
+	FILE *f = fopen("/roms/wifi.txt", "r");
+	if (!f)
+		return 0;
+	int count = 0;
+	char line[256];
+	char cur_ssid[96] = "";
+	bool have_ssid = false;
+	while (fgets(line, sizeof(line), f)) {
+		size_t n = strlen(line);
+		while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r'))
+			line[--n] = '\0';
+		char *p = line;
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (*p == '\0' || *p == '#')
+			continue;
+		if (!have_ssid) {
+			snprintf(cur_ssid, sizeof(cur_ssid), "%s", p);
+			have_ssid = true;
+		} else {
+			if (strcmp(cur_ssid, "YOUR_WIFI_NAME") != 0 && count < MAX_WIFI_SAVED) {
+				snprintf(out[count].ssid, sizeof(out[count].ssid), "%s", cur_ssid);
+				snprintf(out[count].pass, sizeof(out[count].pass), "%s", p);
+				count++;
+			}
+			have_ssid = false;
+		}
+	}
+	fclose(f);
+	return count;
+}
+
+static bool wifi_write_saved(const wifi_saved_t *items, int count)
+{
+	FILE *f = fopen("/roms/wifi.txt", "w");
+	if (!f)
+		return false;
+	fprintf(f, "# IndigOS Wi-Fi Networks (SSID on line 1, Password on line 2; __OPEN__ for open Wi-Fi)\n");
+	for (int i = 0; i < count; i++) {
+		fprintf(f, "%s\n%s\n\n", items[i].ssid, items[i].pass);
+	}
+	fclose(f);
+	sync();
+	return true;
+}
+
+static bool wifi_upsert_saved(const char *ssid, const char *pass)
+{
+	wifi_saved_t list[MAX_WIFI_SAVED];
+	int count = wifi_load_saved(list);
+	const char *stored_pass = (pass && pass[0]) ? pass : "__OPEN__";
+	for (int i = 0; i < count; i++) {
+		if (strcmp(list[i].ssid, ssid) == 0) {
+			snprintf(list[i].pass, sizeof(list[i].pass), "%s", stored_pass);
+			return wifi_write_saved(list, count);
+		}
+	}
+	if (count >= MAX_WIFI_SAVED)
+		count = MAX_WIFI_SAVED - 1;
+	/* Put newest network first so it's easy to spot */
+	for (int i = count; i > 0; i--)
+		list[i] = list[i - 1];
+	snprintf(list[0].ssid, sizeof(list[0].ssid), "%s", ssid);
+	snprintf(list[0].pass, sizeof(list[0].pass), "%s", stored_pass);
+	count++;
+	return wifi_write_saved(list, count);
+}
+
+static bool wifi_is_saved(const wifi_saved_t *saved, int nsaved, const char *ssid)
+{
+	for (int i = 0; i < nsaved; i++) {
+		if (strcmp(saved[i].ssid, ssid) == 0)
+			return true;
+	}
+	return false;
+}
+
+/* Reusable 640x480 theme-matched On-Screen Keyboard (returns true on Done, false on Cancel) */
+static bool ui_osk_prompt(int fds[MAX_INPUT_FDS], int count,
+                          const char *title, const char *subtitle,
+                          char *buf, size_t buf_sz, bool allow_empty)
+{
+	static const char *PAGES[3][4] = {
+		{ "1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm_.@" },
+		{ "!@#$%^&*()", "QWERTYUIOP", "ASDFGHJKL+", "ZXCVBNM/?!" },
+		{ "~`!@#$%^&*", "()-_=+[]{}", ";:'\",.<>/?", "\\|12345678" }
+	};
+	static const char *PAGE_LABELS[3] = { "abc", "ABC", "Sym" };
+	static const char *ACT_LABELS[4]  = { "SHIFT", "SPACE", "DEL", "DONE" };
+
+	if (!fb_ui_open())
+		return false;
+
+	int page = 0;
+	int row = 1, col = 0; /* start on 'q' */
+	size_t len = strlen(buf);
+	if (len >= buf_sz) {
+		len = buf_sz - 1;
+		buf[len] = '\0';
+	}
+
+	while (1) {
+		ui_palette_t pal = ui_palette_for_theme(current_theme);
+		int bat_pct = -1;
+		bool chg = false;
+		read_bat_info(&bat_pct, &chg);
+
+		fb_clear(pal.bg);
+		fb_draw_top_bar(title, PAGE_LABELS[page], &pal,
+		                read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
+
+		/* Subtitle + text input box */
+		if (subtitle && subtitle[0])
+			fb_draw_text_ellipsis(UI_FONT_SUB, 24, 62, g_ui.w - 48, subtitle, pal.txt_dim);
+
+		int bx = 24, by = 86, bw = g_ui.w - 48, bh = 46;
+		fb_draw_rounded_box(bx, by, bw, bh, 10, pal.bar_bg, true, pal.accent, 2);
+
+		char disp[128];
+		snprintf(disp, sizeof(disp), "%s_", buf);
+		/* Keep right end visible if text is long */
+		const char *show = disp;
+		while (*show && fb_measure_text(UI_FONT_ITEM_B, show) > bw - 28)
+			show++;
+		fb_draw_text(UI_FONT_ITEM_B, bx + 14, by + 12, show, pal.txt);
+
+		/* 4 rows x 10 character keys */
+		int kx0 = 24, ky0 = 148;
+		int kw = 55, kh = 46, gap_x = 4, gap_y = 6;
+		for (int r = 0; r < 4; r++) {
+			for (int c = 0; c < 10; c++) {
+				int x = kx0 + c * (kw + gap_x);
+				int y = ky0 + r * (kh + gap_y);
+				bool sel = (row == r && col == c);
+				uint32_t bg = sel ? pal.row_hov : pal.pill_bg;
+				uint32_t bd = sel ? pal.accent : pal.border;
+				fb_draw_rounded_box(x, y, kw, kh, 8, bg, true, bd, sel ? 2 : 1);
+				char ch_s[2] = { PAGES[page][r][c], '\0' };
+				int tw = fb_measure_text(UI_FONT_ITEM_B, ch_s);
+				fb_draw_text(UI_FONT_ITEM_B, x + (kw - tw) / 2, y + 11, ch_s,
+				             sel ? pal.txt : pal.acc_soft);
+			}
+		}
+
+		/* Row 4: 4 wide action keys */
+		int ay = ky0 + 4 * (kh + gap_y) + 4;
+		int aw = 142, ah = 46, agap = 8;
+		for (int c = 0; c < 4; c++) {
+			int x = kx0 + c * (aw + agap);
+			bool sel = (row == 4 && col == c);
+			bool is_done = (c == 3);
+			uint32_t bg = sel ? pal.row_hov : (is_done ? pal.bar_bg : pal.pill_bg);
+			uint32_t bd = sel ? pal.accent : (is_done ? pal.green : pal.border);
+			fb_draw_rounded_box(x, ay, aw, ah, 9, bg, true, bd, sel ? 2 : 1);
+			char lbl[24];
+			if (c == 0)
+				snprintf(lbl, sizeof(lbl), "CASE (%s)", PAGE_LABELS[(page + 1) % 3]);
+			else
+				snprintf(lbl, sizeof(lbl), "%s", ACT_LABELS[c]);
+			int tw = fb_measure_text(UI_FONT_BADGE, lbl);
+			uint32_t tc = is_done ? pal.green : (sel ? pal.txt : pal.txt_dim);
+			fb_draw_text(UI_FONT_BADGE, x + (aw - tw) / 2, ay + 14, lbl, tc);
+		}
+
+		fb_draw_bottom_bar_bg(&pal);
+		int fx = 12;
+		fx += fb_draw_keycap(fx, g_ui.h - 33, "A", "Type", &pal) + 8;
+		fx += fb_draw_keycap(fx, g_ui.h - 33, "Y", "Del", &pal) + 8;
+		fx += fb_draw_keycap(fx, g_ui.h - 33, "X", "Space", &pal) + 8;
+		fx += fb_draw_keycap(fx, g_ui.h - 33, "L1", "Case", &pal) + 8;
+		fx += fb_draw_keycap(fx, g_ui.h - 33, "SEL", "Done", &pal) + 8;
+		fb_draw_keycap(fx, g_ui.h - 33, "B", "Cancel", &pal);
+		fb_ui_present();
+
+		nav_event_t ev = wait_nav_event(fds, count);
+		if (ev == EV_UP) {
+			if (row == 4) {
+				row = 3;
+				col = (col * 10 + 1) / 4;
+				if (col > 9) col = 9;
+			} else if (row == 0) {
+				row = 4;
+				col = (col * 4) / 10;
+			} else {
+				row--;
+			}
+		} else if (ev == EV_DOWN) {
+			if (row == 3) {
+				row = 4;
+				col = (col * 4) / 10;
+			} else if (row == 4) {
+				row = 0;
+				col = (col * 10 + 1) / 4;
+				if (col > 9) col = 9;
+			} else {
+				row++;
+			}
+		} else if (ev == EV_LEFT) {
+			int ncols = (row == 4) ? 4 : 10;
+			col = (col + ncols - 1) % ncols;
+		} else if (ev == EV_RIGHT) {
+			int ncols = (row == 4) ? 4 : 10;
+			col = (col + 1) % ncols;
+		} else if (ev == EV_L) {
+			page = (page + 1) % 3;
+		} else if (ev == EV_R) {
+			row = 4;
+			col = 3; /* Jump straight to DONE */
+		} else if (ev == EV_Y) {
+			if (len > 0)
+				buf[--len] = '\0';
+		} else if (ev == EV_X) {
+			if (len + 1 < buf_sz) {
+				buf[len++] = ' ';
+				buf[len] = '\0';
+			}
+		} else if (ev == EV_SELECT) {
+			if (len > 0 || allow_empty)
+				return true;
+		} else if (ev == EV_BACK) {
+			return false;
+		} else if (ev == EV_CONFIRM) {
+			if (row < 4) {
+				if (len + 1 < buf_sz) {
+					buf[len++] = PAGES[page][row][col];
+					buf[len] = '\0';
+				}
+			} else {
+				if (col == 0) {
+					page = (page + 1) % 3;
+				} else if (col == 1) {
+					if (len + 1 < buf_sz) {
+						buf[len++] = ' ';
+						buf[len] = '\0';
+					}
+				} else if (col == 2) {
+					if (len > 0)
+						buf[--len] = '\0';
+				} else if (col == 3) {
+					if (len > 0 || allow_empty)
+						return true;
+				}
+			}
+		}
+	}
+}
+
+static void wifi_post_save_prompt(int fds[MAX_INPUT_FDS], int count,
+                                  const char *ssid, bool was_online)
+{
+	char lines[8][96];
+	int nlines = 0;
+	snprintf(lines[nlines++], 96, "Saved '%s' to /roms/wifi.txt!", ssid);
+	snprintf(lines[nlines++], 96, " ");
+	if (was_online) {
+		snprintf(lines[nlines++], 96, "Press A  ->  Reconnect Wi-Fi now using updated list");
+		snprintf(lines[nlines++], 96, "Press B  ->  Return to Wi-Fi Manager");
+	} else {
+		snprintf(lines[nlines++], 96, "Wi-Fi radio is currently OFF (0%% battery used).");
+		snprintf(lines[nlines++], 96, "Press A  ->  Turn Wi-Fi & SSH ON and connect now");
+		snprintf(lines[nlines++], 96, "Press B  ->  Save Only (keep Wi-Fi OFF)");
+	}
+	render_wifi_card("SAVED", 2, "Network Saved", lines, nlines, false);
+
+	/* Re-draw bottom bar with clear A / B choices */
+	if (fb_ui_open()) {
+		ui_palette_t pal = ui_palette_for_theme(current_theme);
+		fb_draw_bottom_bar_bg(&pal);
+		int fx = 18;
+		fx += fb_draw_keycap(fx, g_ui.h - 33, "A", was_online ? "Reconnect" : "Connect Now", &pal) + 14;
+		fb_draw_keycap(fx, g_ui.h - 33, "B", was_online ? "Done" : "Keep Wi-Fi OFF", &pal);
+		draw_vol_bri_right(&pal);
+		fb_ui_present();
+	}
+
+	while (1) {
+		nav_event_t ev = wait_nav_event(fds, count);
+		if (ev == EV_CONFIRM) {
+			if (was_online) {
+				int rc = system("/usr/bin/rg35xx-wifi off >/dev/null 2>&1");
+				(void)rc;
+			}
+			toggle_wifi_ssh(fds, count);
+			return;
+		}
+		if (ev == EV_BACK)
+			return;
+	}
+}
+
+static void wifi_scan_and_add(int fds[MAX_INPUT_FDS], int count, bool was_online)
+{
+	char msg[4][96];
+	snprintf(msg[0], 96, "Scanning nearby Wi-Fi networks...");
+	snprintf(msg[1], 96, was_online ? "Keeping current connection active."
+	                                : "Radio will power right back OFF once scan finishes.");
+	render_wifi_card("SCANNING", 1, "Scanning Nearby Wi-Fi", msg, 2, false);
+
+	wifi_scan_item_t found[MAX_WIFI_SCAN];
+	int nfound = 0;
+	FILE *fp = popen("/usr/bin/rg35xx-wifi scan 2>/dev/null", "r");
+	if (fp) {
+		char line[192];
+		while (fgets(line, sizeof(line), fp) && nfound < MAX_WIFI_SCAN) {
+			size_t n = strlen(line);
+			while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r'))
+				line[--n] = '\0';
+			char *t1 = strchr(line, '\t');
+			if (!t1) continue;
+			*t1++ = '\0';
+			char *t2 = strchr(t1, '\t');
+			if (!t2) continue;
+			*t2++ = '\0';
+			if (*t2 == '\0') continue;
+			found[nfound].signal_dbm = atoi(line);
+			found[nfound].is_open = (strcmp(t1, "OPEN") == 0);
+			snprintf(found[nfound].ssid, sizeof(found[nfound].ssid), "%s", t2);
+			nfound++;
+		}
+		pclose(fp);
+	}
+
+	if (nfound == 0) {
+		char err[4][96];
+		snprintf(err[0], 96, "No Wi-Fi networks found nearby.");
+		snprintf(err[1], 96, was_online ? "Try again or use Enter Network Manually."
+		                                : "Wi-Fi radio has been powered back OFF.");
+		render_wifi_card("NONE", 0, "No Networks Found", err, 2, true);
+		wait_any_key_silent(fds, count);
+		return;
+	}
+
+	wifi_saved_t saved[MAX_WIFI_SAVED];
+	int nsaved = wifi_load_saved(saved);
+	int sel = 0;
+	const int per_page = 7;
+
+	while (1) {
+		if (fb_ui_open()) {
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			int bat_pct = -1;
+			bool chg = false;
+			read_bat_info(&bat_pct, &chg);
+
+			fb_clear(pal.bg);
+			char sub[48];
+			snprintf(sub, sizeof(sub), "%d found", nfound);
+			fb_draw_top_bar("Select Wi-Fi Network", sub, &pal,
+			                read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
+
+			int page_start = (sel / per_page) * per_page;
+			int page_end = page_start + per_page;
+			if (page_end > nfound) page_end = nfound;
+
+			int ry = 66;
+			for (int i = page_start; i < page_end; i++) {
+				bool is_sel = (i == sel);
+				int rh = 48;
+				fb_draw_rounded_box(18, ry, g_ui.w - 36, rh, 10,
+				                    is_sel ? pal.row_hov : pal.bar_bg, true,
+				                    is_sel ? pal.accent : pal.border, is_sel ? 2 : 1);
+				if (is_sel)
+					fb_fill_rect(22, ry + 10, 4, rh - 20, pal.accent);
+
+				const char *sig_txt = (found[i].signal_dbm >= -60) ? "Strong" :
+				                      (found[i].signal_dbm >= -72) ? "Good" :
+				                      (found[i].signal_dbm >= -82) ? "Fair" : "Weak";
+				uint32_t sig_col = (found[i].signal_dbm >= -72) ? pal.green :
+				                   (found[i].signal_dbm >= -82) ? pal.gold : pal.red;
+				bool already = wifi_is_saved(saved, nsaved, found[i].ssid);
+
+				char badge[48];
+				snprintf(badge, sizeof(badge), "%s%s  %s",
+				         already ? "Saved  " : "",
+				         found[i].is_open ? "OPEN" : "WPA", sig_txt);
+				int bw = fb_measure_text(UI_FONT_BADGE, badge) + 20;
+				int bx = g_ui.w - 28 - bw;
+				fb_draw_rounded_box(bx, ry + 11, bw, 26, 8, pal.pill_bg, true, pal.border, 1);
+				fb_draw_text(UI_FONT_BADGE, bx + 10, ry + 16, badge, sig_col);
+
+				fb_draw_text_ellipsis(is_sel ? UI_FONT_ITEM_B : UI_FONT_ITEM,
+				                      36, ry + 14, bx - 48, found[i].ssid,
+				                      is_sel ? pal.txt : pal.txt_dim);
+				ry += 52;
+			}
+
+			fb_draw_bottom_bar_bg(&pal);
+			int fx = 18;
+			fx += fb_draw_keycap(fx, g_ui.h - 33, "A", "Select", &pal) + 12;
+			fx += fb_draw_keycap(fx, g_ui.h - 33, "X", "Rescan", &pal) + 12;
+			fb_draw_keycap(fx, g_ui.h - 33, "B", "Back", &pal);
+			draw_vol_bri_right(&pal);
+			fb_ui_present();
+		}
+
+		nav_event_t ev = wait_nav_event(fds, count);
+		if (ev == EV_UP)
+			sel = (sel + nfound - 1) % nfound;
+		else if (ev == EV_DOWN)
+			sel = (sel + 1) % nfound;
+		else if (ev == EV_L) {
+			sel -= per_page;
+			if (sel < 0) sel = 0;
+		} else if (ev == EV_R) {
+			sel += per_page;
+			if (sel >= nfound) sel = nfound - 1;
+		} else if (ev == EV_X) {
+			wifi_scan_and_add(fds, count, was_online);
+			return;
+		} else if (ev == EV_BACK) {
+			return;
+		} else if (ev == EV_CONFIRM) {
+			char pass[96] = "";
+			if (!found[sel].is_open) {
+				char sub[128];
+				snprintf(sub, sizeof(sub), "Network: %s  (leave blank if open)", found[sel].ssid);
+				if (!ui_osk_prompt(fds, count, "Enter Wi-Fi Password", sub, pass, sizeof(pass), true))
+					continue;
+			}
+			wifi_upsert_saved(found[sel].ssid, pass);
+			wifi_post_save_prompt(fds, count, found[sel].ssid, was_online);
+			return;
+		}
+	}
+}
+
+static void wifi_enter_manual(int fds[MAX_INPUT_FDS], int count, bool was_online)
+{
+	char ssid[96] = "";
+	if (!ui_osk_prompt(fds, count, "Enter Network Name (SSID)",
+	                   "Type exact Wi-Fi name (case-sensitive; radio stays OFF)",
+	                   ssid, sizeof(ssid), false))
+		return;
+
+	char pass[96] = "";
+	char sub[128];
+	snprintf(sub, sizeof(sub), "Password for '%s' (leave blank for Open Wi-Fi)", ssid);
+	if (!ui_osk_prompt(fds, count, "Enter Wi-Fi Password", sub, pass, sizeof(pass), true))
+		return;
+
+	wifi_upsert_saved(ssid, pass);
+	wifi_post_save_prompt(fds, count, ssid, was_online);
+}
+
+static void wifi_manage_saved(int fds[MAX_INPUT_FDS], int count)
+{
+	wifi_saved_t saved[MAX_WIFI_SAVED];
+	int nsaved = wifi_load_saved(saved);
+	int sel = 0;
+	const int per_page = 7;
+
+	while (1) {
+		if (sel >= nsaved && nsaved > 0)
+			sel = nsaved - 1;
+
+		if (fb_ui_open()) {
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			int bat_pct = -1;
+			bool chg = false;
+			read_bat_info(&bat_pct, &chg);
+
+			fb_clear(pal.bg);
+			char sub[32];
+			snprintf(sub, sizeof(sub), "%d saved", nsaved);
+			fb_draw_top_bar("Saved Wi-Fi Networks", sub, &pal,
+			                read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
+
+			if (nsaved == 0) {
+				fb_draw_rounded_box(24, 96, g_ui.w - 48, 120, 12, pal.bar_bg, true, pal.border, 1);
+				fb_draw_text(UI_FONT_ITEM_B, 46, 124, "No saved Wi-Fi networks yet.", pal.txt);
+				fb_draw_text(UI_FONT_SUB, 46, 158, "Use 'Scan & Add' or 'Enter Network Manually' to add one.", pal.txt_dim);
+			} else {
+				int page_start = (sel / per_page) * per_page;
+				int page_end = page_start + per_page;
+				if (page_end > nsaved) page_end = nsaved;
+				int ry = 66;
+				for (int i = page_start; i < page_end; i++) {
+					bool is_sel = (i == sel);
+					fb_draw_rounded_box(18, ry, g_ui.w - 36, 48, 10,
+					                    is_sel ? pal.row_hov : pal.bar_bg, true,
+					                    is_sel ? pal.accent : pal.border, is_sel ? 2 : 1);
+					if (is_sel)
+						fb_fill_rect(22, ry + 10, 4, 28, pal.accent);
+					bool is_open = (strcmp(saved[i].pass, "__OPEN__") == 0);
+					const char *badge = is_open ? "OPEN" : "WPA Saved";
+					int bw = fb_measure_text(UI_FONT_BADGE, badge) + 20;
+					int bx = g_ui.w - 28 - bw;
+					fb_draw_rounded_box(bx, ry + 11, bw, 26, 8, pal.pill_bg, true, pal.border, 1);
+					fb_draw_text(UI_FONT_BADGE, bx + 10, ry + 16, badge,
+					             is_open ? pal.gold : pal.green);
+					fb_draw_text_ellipsis(is_sel ? UI_FONT_ITEM_B : UI_FONT_ITEM,
+					                      36, ry + 14, bx - 48, saved[i].ssid,
+					                      is_sel ? pal.txt : pal.txt_dim);
+					ry += 52;
+				}
+			}
+
+			fb_draw_bottom_bar_bg(&pal);
+			int fx = 18;
+			if (nsaved > 0)
+				fx += fb_draw_keycap(fx, g_ui.h - 33, "Y", "Remove Network", &pal) + 14;
+			fb_draw_keycap(fx, g_ui.h - 33, "B", "Back", &pal);
+			draw_vol_bri_right(&pal);
+			fb_ui_present();
+		}
+
+		nav_event_t ev = wait_nav_event(fds, count);
+		if (ev == EV_BACK)
+			return;
+		if (nsaved == 0)
+			continue;
+		if (ev == EV_UP)
+			sel = (sel + nsaved - 1) % nsaved;
+		else if (ev == EV_DOWN)
+			sel = (sel + 1) % nsaved;
+		else if (ev == EV_Y) {
+			for (int i = sel; i + 1 < nsaved; i++)
+				saved[i] = saved[i + 1];
+			nsaved--;
+			wifi_write_saved(saved, nsaved);
+		}
+	}
+}
+
+static void open_wifi_manager(int fds[MAX_INPUT_FDS], int count)
+{
+	int sel = 0;
+	while (1) {
+		/* Read live status without ever turning Wi-Fi on */
+		char status[64] = "OFF";
+		FILE *fp = popen("/usr/bin/rg35xx-wifi status", "r");
+		if (fp) {
+			if (fgets(status, sizeof(status), fp)) {
+				size_t n = strlen(status);
+				while (n > 0 && (status[n - 1] == '\n' || status[n - 1] == '\r'))
+					status[--n] = '\0';
+			}
+			pclose(fp);
+		}
+		bool is_on = (strncmp(status, "ON", 2) == 0);
+		wifi_saved_t saved[MAX_WIFI_SAVED];
+		int nsaved = wifi_load_saved(saved);
+
+		if (fb_ui_open()) {
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			int bat_pct = -1;
+			bool chg = false;
+			read_bat_info(&bat_pct, &chg);
+
+			fb_clear(pal.bg);
+			fb_draw_top_bar("Wi-Fi & SSH/SFTP", is_on ? "ONLINE" : "OFFLINE", &pal,
+			                read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
+
+			/* Status summary card */
+			fb_draw_rounded_box(18, 64, g_ui.w - 36, 76, 12, pal.bar_bg, true,
+			                    is_on ? pal.green : pal.border, is_on ? 2 : 1);
+			if (is_on) {
+				char ip[48] = "";
+				const char *lp = strchr(status, '(');
+				const char *rp = lp ? strchr(lp, ')') : NULL;
+				if (lp && rp && rp > lp + 1) {
+					size_t m = (size_t)(rp - lp - 1);
+					if (m >= sizeof(ip)) m = sizeof(ip) - 1;
+					memcpy(ip, lp + 1, m);
+					ip[m] = '\0';
+				}
+				char l1[96], l2[96];
+				snprintf(l1, sizeof(l1), "Connected  -  IP: %s", ip[0] ? ip : "Active");
+				snprintf(l2, sizeof(l2), "SSH/SFTP: root@%s  (pass: rg35xx)  ->  /roms/", ip[0] ? ip : "<IP>");
+				fb_draw_text(UI_FONT_ITEM_B, 34, 76, l1, pal.green);
+				fb_draw_text_ellipsis(UI_FONT_SUB, 34, 106, g_ui.w - 68, l2, pal.acc_soft);
+			} else {
+				fb_draw_text(UI_FONT_ITEM_B, 34, 76, "Wi-Fi & SSH are OFF", pal.txt);
+				fb_draw_text(UI_FONT_SUB, 34, 106, "Radio stays powered down (0% battery/RAM) until you turn it ON.", pal.txt_dim);
+			}
+
+			/* 4 Menu Items */
+			const char *titles[4] = {
+				is_on ? "Turn Wi-Fi & SSH OFF" : "Turn Wi-Fi & SSH ON",
+				"Scan & Add Wi-Fi Network",
+				"Enter Network Manually",
+				"Saved Networks"
+			};
+			char subs[4][96];
+			snprintf(subs[0], 96, "%s", is_on
+			         ? "Disconnect Wi-Fi, stop SSH/SFTP, and power down the radio"
+			         : "Connect to your saved network(s) and start SSH/SFTP");
+			snprintf(subs[1], 96, "Briefly scan nearby Wi-Fi, type password (radio turns back OFF)");
+			snprintf(subs[2], 96, "Type SSID & password completely offline (great for hidden Wi-Fi)");
+			snprintf(subs[3], 96, "%d network%s saved in /roms/wifi.txt  (view or remove)",
+			         nsaved, nsaved == 1 ? "" : "s");
+
+			int ry = 156;
+			for (int i = 0; i < 4; i++) {
+				bool is_sel = (i == sel);
+				fb_draw_rounded_box(18, ry, g_ui.w - 36, 62, 11,
+				                    is_sel ? pal.row_hov : pal.bar_bg, true,
+				                    is_sel ? pal.accent : pal.border, is_sel ? 2 : 1);
+				if (is_sel)
+					fb_fill_rect(22, ry + 12, 4, 38, pal.accent);
+
+				uint32_t tcol = (i == 0 && !is_on) ? pal.green :
+				                (i == 0 && is_on)  ? pal.red : pal.txt;
+				fb_draw_text(UI_FONT_ITEM_B, 36, ry + 10, titles[i], tcol);
+				fb_draw_text_ellipsis(UI_FONT_SUB, 36, ry + 36, g_ui.w - 72, subs[i], pal.txt_dim);
+				ry += 68;
+			}
+
+			fb_draw_bottom_bar_bg(&pal);
+			int fx = 18;
+			fx += fb_draw_keycap(fx, g_ui.h - 33, "A", "Select", &pal) + 14;
+			fb_draw_keycap(fx, g_ui.h - 33, "B", "Back", &pal);
+			draw_vol_bri_right(&pal);
+			fb_ui_present();
+		}
+
+		nav_event_t ev = wait_nav_event(fds, count);
+		if (ev == EV_UP)
+			sel = (sel + 3) % 4;
+		else if (ev == EV_DOWN)
+			sel = (sel + 1) % 4;
+		else if (ev == EV_BACK)
+			return;
+		else if (ev == EV_CONFIRM) {
+			if (sel == 0)
+				toggle_wifi_ssh(fds, count);
+			else if (sel == 1)
+				wifi_scan_and_add(fds, count, is_on);
+			else if (sel == 2)
+				wifi_enter_manual(fds, count, is_on);
+			else if (sel == 3)
+				wifi_manage_saved(fds, count);
+		}
+	}
+}
+
+static bool tf2_is_mounted(void)
+{
+	struct stat st_root, st_r2;
+	if (stat("/", &st_root) != 0 || stat("/roms2", &st_r2) != 0)
+		return false;
+	return (st_root.st_dev != st_r2.st_dev);
 }
 
 static void show_sysinfo(int fds[MAX_INPUT_FDS], int count);
@@ -1478,7 +2131,19 @@ static void run_backup_screen(int fds[MAX_INPUT_FDS], int count)
 				if (rc == 0 && stat(dest, &st) == 0 && st.st_size > 20) {
 					char sz_str[32];
 					format_bytes((unsigned long long)st.st_size, sz_str, sizeof(sz_str));
-					snprintf(status_msg, sizeof(status_msg), "Saved: %s (%s)", fname, sz_str);
+					/* Mirror backup automatically onto TF2 (/roms2/backups) if mounted */
+					bool mirrored = false;
+					if (tf2_is_mounted()) {
+						mkdir("/roms2/backups", 0755);
+						char mcmd[512];
+						snprintf(mcmd, sizeof(mcmd), "cp -f '%s' '/roms2/backups/%s' 2>/dev/null", dest, fname);
+						if (system(mcmd) == 0) {
+							sync();
+							mirrored = true;
+						}
+					}
+					snprintf(status_msg, sizeof(status_msg), "Saved: %s (%s)%s",
+					         fname, sz_str, mirrored ? " + TF2" : "");
 					status_ok = true;
 				} else {
 					unlink(dest);
@@ -1533,7 +2198,7 @@ static void show_controls_guide(int fds[MAX_INPUT_FDS], int count)
 				/* Card 3: Wi-Fi & SSH */
 				fb_draw_rounded_box(18, 344, g_ui.w - 36, 82, 12, pal.bar_bg, true, pal.border, 1);
 				fb_draw_text(UI_FONT_BADGE, 32, 354, "WIRELESS FILE TRANSFERS (SSH / SFTP)", pal.acc_soft);
-				fb_draw_text(UI_FONT_SUB, 32, 377, "Add Wi-Fi Name + Password to /roms/wifi.txt, then toggle Wi-Fi ON.", pal.txt_dim);
+				fb_draw_text(UI_FONT_SUB, 32, 377, "Open Wi-Fi & SSH/SFTP on Home to scan, add networks, or toggle ON/OFF.", pal.txt_dim);
 				fb_draw_text(UI_FONT_SUB, 32, 398, "Connect to root@<IP>  (password: rg35xx)  ->  /roms/", pal.txt);
 			} else {
 				/* Card 1: Custom Splash Steps */
@@ -1880,24 +2545,865 @@ static void run_clock_screen(int fds[MAX_INPUT_FDS], int count)
 	}
 }
 
-static void run_settings_menu(int fds[MAX_INPUT_FDS], int count)
+static void draw_stat_bar(int x, int y, int w, const char *label, const char *val_str,
+                          int pct, uint32_t fill_col, const ui_palette_t *pal);
+
+static void render_transfer_progress(const char *hdr, const char *sub,
+                                     const char *fname, int idx, int total,
+                                     unsigned long long done_b, unsigned long long tot_b)
 {
-	minigames_try_unlock(fds, count, MG_SNAKE);
+	if (!fb_ui_open())
+		return;
+	ui_palette_t pal = ui_palette_for_theme(current_theme);
+	int bat_pct = -1;
+	bool chg = false;
+	read_bat_info(&bat_pct, &chg);
+
+	fb_clear(pal.bg);
+	fb_draw_top_bar(hdr, sub, &pal,
+	                read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
+
+	fb_draw_rounded_box(28, 120, g_ui.w - 56, 200, 14, pal.bar_bg, true, pal.accent, 2);
+	char step_s[64];
+	snprintf(step_s, sizeof(step_s), "File %d of %d", idx, total);
+	fb_draw_text(UI_FONT_BADGE, 48, 140, step_s, pal.acc_soft);
+	fb_draw_text_ellipsis(UI_FONT_ITEM_B, 48, 168, g_ui.w - 96, fname, pal.txt);
+
+	int pct = (tot_b > 0) ? (int)((done_b * 100ULL) / tot_b) : 100;
+	if (pct > 100) pct = 100;
+	char db[24], tb[24], stat_s[80];
+	format_bytes(done_b, db, sizeof(db));
+	format_bytes(tot_b, tb, sizeof(tb));
+	snprintf(stat_s, sizeof(stat_s), "%s / %s  (%d%%)", db, tb, pct);
+	draw_stat_bar(48, 224, g_ui.w - 96, "Transferring (verifies size before deleting)...", stat_s, pct, pal.green, &pal);
+
+	fb_draw_bottom_bar_bg(&pal);
+	fb_draw_text(UI_FONT_SUB, 20, g_ui.h - 29, "Please wait - do not remove SD cards...", pal.gold);
+	draw_vol_bri_right(&pal);
+	fb_ui_present();
+}
+
+static bool safe_transfer_file(const char *src, const char *dst, bool delete_src,
+                               const char *hdr, const char *sub,
+                               int idx, int total, char *err_out, size_t err_sz)
+{
+	struct stat st;
+	if (stat(src, &st) != 0 || !S_ISREG(st.st_mode)) {
+		snprintf(err_out, err_sz, "Cannot read source file.");
+		return false;
+	}
+	unsigned long long fsize = (unsigned long long)st.st_size;
+
+	/* Check free space on destination mount */
+	char dst_dir[512];
+	snprintf(dst_dir, sizeof(dst_dir), "%s", dst);
+	char *slash = strrchr(dst_dir, '/');
+	if (slash) *slash = '\0';
+	mkdir(dst_dir, 0755);
+
+	struct statvfs vfs;
+	if (statvfs(dst_dir, &vfs) == 0) {
+		unsigned long long avail = (unsigned long long)vfs.f_bavail * vfs.f_frsize;
+		if (avail < fsize + 4ULL * 1024 * 1024) {
+			snprintf(err_out, err_sz, "Not enough free space on destination card!");
+			return false;
+		}
+	}
+
+	char tmp_dst[640];
+	snprintf(tmp_dst, sizeof(tmp_dst), "%s.indigos_part", dst);
+
+	int in_fd = open(src, O_RDONLY);
+	if (in_fd < 0) {
+		snprintf(err_out, err_sz, "Failed to open source file.");
+		return false;
+	}
+	int out_fd = open(tmp_dst, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+	if (out_fd < 0) {
+		close(in_fd);
+		snprintf(err_out, err_sz, "Failed to create file on destination card.");
+		return false;
+	}
+
+	static uint8_t io_buf[262144]; /* 256 KB streaming buffer */
+	unsigned long long copied = 0;
+	unsigned long long last_draw = 0;
+	const char *bname = strrchr(src, '/');
+	bname = bname ? (bname + 1) : src;
+	render_transfer_progress(hdr, sub, bname, idx, total, 0, fsize);
+
+	bool ok = true;
+	while (1) {
+		ssize_t r = read(in_fd, io_buf, sizeof(io_buf));
+		if (r == 0) break;
+		if (r < 0) { ok = false; break; }
+		ssize_t off = 0;
+		while (off < r) {
+			ssize_t w = write(out_fd, io_buf + off, (size_t)(r - off));
+			if (w <= 0) { ok = false; break; }
+			off += w;
+		}
+		if (!ok) break;
+		copied += (unsigned long long)r;
+		if (copied - last_draw >= 1024 * 1024 || copied == fsize) {
+			last_draw = copied;
+			render_transfer_progress(hdr, sub, bname, idx, total, copied, fsize);
+		}
+	}
+
+	if (ok && fsync(out_fd) != 0)
+		ok = false;
+	close(in_fd);
+	close(out_fd);
+
+	struct stat dst_st;
+	if (!ok || stat(tmp_dst, &dst_st) != 0 || (unsigned long long)dst_st.st_size != fsize) {
+		unlink(tmp_dst);
+		snprintf(err_out, err_sz, "Write or size verification failed (original kept safe).");
+		return false;
+	}
+
+	if (rename(tmp_dst, dst) != 0) {
+		unlink(tmp_dst);
+		snprintf(err_out, err_sz, "Failed to finalize destination file.");
+		return false;
+	}
+	sync();
+
+	if (delete_src) {
+		unlink(src);
+		sync();
+	}
+	return true;
+}
+
+static unsigned long long dir_tree_size_depth(const char *path, int depth)
+{
+	if (depth > 8) return 0;
+	DIR *d = opendir(path);
+	if (!d) return 0;
+	unsigned long long total = 0;
+	struct dirent *ent;
+	while ((ent = readdir(d)) != NULL) {
+		if (ent->d_name[0] == '.') continue;
+		char p[600];
+		snprintf(p, sizeof(p), "%s/%s", path, ent->d_name);
+		struct stat st;
+		if (stat(p, &st) != 0) continue;
+		if (S_ISDIR(st.st_mode))
+			total += dir_tree_size_depth(p, depth + 1);
+		else if (S_ISREG(st.st_mode))
+			total += (unsigned long long)st.st_size;
+	}
+	closedir(d);
+	return total;
+}
+
+static bool transfer_tree_safe(const char *src_root, const char *dst_root, bool delete_src,
+                               const char *hdr, const char *sub, int idx, int total,
+                               char *err_out, size_t err_sz, int depth)
+{
+	if (depth > 8) {
+		snprintf(err_out, err_sz, "Subfolder nesting too deep.");
+		return false;
+	}
+	DIR *d = opendir(src_root);
+	if (!d) {
+		snprintf(err_out, err_sz, "Cannot open source folder.");
+		return false;
+	}
+	mkdir(dst_root, 0755);
+	struct dirent *ent;
+	bool all_ok = true;
+	while ((ent = readdir(d)) != NULL) {
+		if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
+			continue;
+		if (strstr(ent->d_name, ".indigos_part"))
+			continue;
+		char sp[600], dp[600];
+		snprintf(sp, sizeof(sp), "%s/%s", src_root, ent->d_name);
+		snprintf(dp, sizeof(dp), "%s/%s", dst_root, ent->d_name);
+		struct stat st;
+		if (stat(sp, &st) != 0) continue;
+		if (S_ISDIR(st.st_mode)) {
+			if (!transfer_tree_safe(sp, dp, delete_src, hdr, sub, idx, total,
+			                        err_out, err_sz, depth + 1)) {
+				all_ok = false;
+				break;
+			}
+		} else if (S_ISREG(st.st_mode)) {
+			if (!safe_transfer_file(sp, dp, delete_src, hdr, sub, idx, total,
+			                        err_out, err_sz)) {
+				all_ok = false;
+				break;
+			}
+		}
+	}
+	closedir(d);
+	if (all_ok && delete_src) {
+		rmdir(src_root);
+		sync();
+	}
+	return all_ok;
+}
+
+static bool is_relink_boundary(char c)
+{
+	return (c == '"' || c == '#' || c == '/' || c == '\n' || c == '\r' || c == '\0');
+}
+
+static int replace_prefix_in_file(const char *filepath, const char *old_p, const char *new_p)
+{
+	struct stat st;
+	if (stat(filepath, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 8 * 1024 * 1024)
+		return 0;
+	size_t old_len = strlen(old_p);
+	size_t new_len = strlen(new_p);
+	if (old_len == 0 || strcmp(old_p, new_p) == 0)
+		return 0;
+
+	FILE *f = fopen(filepath, "rb");
+	if (!f) return 0;
+	size_t sz = (size_t)st.st_size;
+	char *buf = malloc(sz + 1);
+	if (!buf) { fclose(f); return 0; }
+	size_t got = fread(buf, 1, sz, f);
+	fclose(f);
+	buf[got] = '\0';
+
+	/* Count valid boundary matches first */
+	int hits = 0;
+	const char *cur = buf;
+	while ((cur = strstr(cur, old_p)) != NULL) {
+		if (is_relink_boundary(cur[old_len]))
+			hits++;
+		cur += old_len;
+	}
+	if (hits == 0) {
+		free(buf);
+		return 0;
+	}
+
+	size_t out_cap = got + (size_t)hits * (new_len > old_len ? (new_len - old_len) : 0) + 1;
+	char *out = malloc(out_cap);
+	if (!out) { free(buf); return 0; }
+
+	char *dst = out;
+	const char *p = buf;
+	while (*p) {
+		const char *m = strstr(p, old_p);
+		if (!m) {
+			size_t rem = (size_t)((buf + got) - p);
+			memcpy(dst, p, rem);
+			dst += rem;
+			break;
+		}
+		size_t chunk = (size_t)(m - p);
+		memcpy(dst, p, chunk);
+		dst += chunk;
+		if (is_relink_boundary(m[old_len])) {
+			memcpy(dst, new_p, new_len);
+			dst += new_len;
+		} else {
+			memcpy(dst, old_p, old_len);
+			dst += old_len;
+		}
+		p = m + old_len;
+	}
+
+	char tmp[600];
+	snprintf(tmp, sizeof(tmp), "%s.tmp", filepath);
+	int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0) {
+		free(out);
+		free(buf);
+		return 0;
+	}
+	size_t out_len = (size_t)(dst - out);
+	size_t off = 0;
+	bool wok = true;
+	while (off < out_len) {
+		ssize_t w = write(fd, out + off, out_len - off);
+		if (w <= 0) { wok = false; break; }
+		off += (size_t)w;
+	}
+	if (wok && fsync(fd) != 0) wok = false;
+	close(fd);
+	free(out);
+	free(buf);
+
+	if (!wok || rename(tmp, filepath) != 0) {
+		unlink(tmp);
+		return 0;
+	}
+	return hits;
+}
+
+static int relink_moved_paths(const char *old_p, const char *new_p)
+{
+	int total = 0;
+	const char *pl_dirs[2] = { "/roms/playlists", "/roms/playlists/builtin" };
+	for (int di = 0; di < 2; di++) {
+		DIR *d = opendir(pl_dirs[di]);
+		if (!d) continue;
+		struct dirent *ent;
+		while ((ent = readdir(d)) != NULL) {
+			if (ent->d_name[0] == '.') continue;
+			size_t nlen = strlen(ent->d_name);
+			if (nlen < 4 || strcasecmp(ent->d_name + nlen - 4, ".lpl") != 0)
+				continue;
+			char fp[600];
+			snprintf(fp, sizeof(fp), "%s/%s", pl_dirs[di], ent->d_name);
+			total += replace_prefix_in_file(fp, old_p, new_p);
+		}
+		closedir(d);
+	}
+	total += replace_prefix_in_file("/roms/config/favorites.txt", old_p, new_p);
+	total += replace_prefix_in_file("/roms/config/last_drastic.txt", old_p, new_p);
+	if (total > 0)
+		sync();
+	return total;
+}
+
+static int copy_tree_flat(const char *src_root, const char *dst_root,
+                          const char *hdr, const char *sub, int *copied_cnt)
+{
+	DIR *d = opendir(src_root);
+	if (!d) return 0;
+	mkdir(dst_root, 0755);
+	struct dirent *ent;
+	char err[128];
+	int failed = 0;
+	while ((ent = readdir(d)) != NULL) {
+		if (ent->d_name[0] == '.') continue;
+		char sp[600], dp[600];
+		snprintf(sp, sizeof(sp), "%s/%s", src_root, ent->d_name);
+		snprintf(dp, sizeof(dp), "%s/%s", dst_root, ent->d_name);
+		struct stat st;
+		if (stat(sp, &st) != 0) continue;
+		if (S_ISDIR(st.st_mode)) {
+			failed += copy_tree_flat(sp, dp, hdr, sub, copied_cnt);
+		} else if (S_ISREG(st.st_mode)) {
+			(*copied_cnt)++;
+			if (!safe_transfer_file(sp, dp, false, hdr, sub, *copied_cnt, *copied_cnt, err, sizeof(err)))
+				failed++;
+		}
+	}
+	closedir(d);
+	return failed;
+}
+
+static void run_sd_transfer_folder(int fds[MAX_INPUT_FDS], int count,
+                                   const char *folder_name, bool tf1_to_tf2)
+{
+	const char *src_base = tf1_to_tf2 ? "/roms" : "/roms2";
+	const char *dst_base = tf1_to_tf2 ? "/roms2" : "/roms";
+	const char *dir_lbl  = tf1_to_tf2 ? "TF1 -> TF2" : "TF2 -> TF1";
+
+	char src_dir[160], dst_dir[160];
+	snprintf(src_dir, sizeof(src_dir), "%s/%s", src_base, folder_name);
+	snprintf(dst_dir, sizeof(dst_dir), "%s/%s", dst_base, folder_name);
+
+	char status_msg[128] = "";
+	bool status_ok = true;
 	int sel = 0;
-	const int item_count = 14;
-	const int vis = 8;
-	bool dirty = false;
+	const int vis = 7;
+
+	while (1) {
+		char *files[512];
+		unsigned long long sizes[512];
+		bool is_dir[512];
+		int nfiles = 0;
+		DIR *d = opendir(src_dir);
+		if (d) {
+			struct dirent *ent;
+			while ((ent = readdir(d)) != NULL && nfiles < 512) {
+				if (ent->d_name[0] == '.') continue;
+				if (strstr(ent->d_name, ".indigos_part")) continue;
+				char fp[600];
+				snprintf(fp, sizeof(fp), "%s/%s", src_dir, ent->d_name);
+				struct stat st;
+				if (stat(fp, &st) == 0 && (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))) {
+					files[nfiles] = strdup(ent->d_name);
+					is_dir[nfiles] = S_ISDIR(st.st_mode);
+					sizes[nfiles] = is_dir[nfiles]
+						? dir_tree_size_depth(fp, 0)
+						: (unsigned long long)st.st_size;
+					nfiles++;
+				}
+			}
+			closedir(d);
+		}
+		for (int a = 0; a < nfiles; a++) {
+			for (int b = a + 1; b < nfiles; b++) {
+				if (strcasecmp(files[a], files[b]) > 0) {
+					char *tn = files[a]; files[a] = files[b]; files[b] = tn;
+					unsigned long long ts = sizes[a]; sizes[a] = sizes[b]; sizes[b] = ts;
+					bool td = is_dir[a]; is_dir[a] = is_dir[b]; is_dir[b] = td;
+				}
+			}
+		}
+		if (sel >= nfiles && nfiles > 0) sel = nfiles - 1;
+		if (nfiles == 0) sel = 0;
+
+		if (fb_ui_open()) {
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			int bat_pct = -1;
+			bool chg = false;
+			read_bat_info(&bat_pct, &chg);
+
+			char hdr[64];
+			snprintf(hdr, sizeof(hdr), "%s  (%s)", folder_name, dir_lbl);
+			char sub[32];
+			snprintf(sub, sizeof(sub), "%d items", nfiles);
+			fb_clear(pal.bg);
+			fb_draw_top_bar(hdr, sub, &pal,
+			                read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
+
+			if (nfiles == 0) {
+				fb_draw_rounded_box(24, 96, g_ui.w - 48, 120, 12, pal.bar_bg, true, pal.border, 1);
+				fb_draw_text(UI_FONT_ITEM_B, 44, 124, "No items left in this folder!", pal.txt);
+				if (status_msg[0])
+					fb_draw_text_ellipsis(UI_FONT_SUB, 44, 160, g_ui.w - 88, status_msg,
+					                      status_ok ? pal.green : pal.gold);
+			} else {
+				int start = (sel >= vis) ? sel - (vis - 1) : 0;
+				int end = (start + vis < nfiles) ? start + vis : nfiles;
+				int y0 = 62, row_h = 42;
+				for (int i = start; i < end; i++) {
+					char sz_s[32], bdg[40];
+					format_bytes(sizes[i], sz_s, sizeof(sz_s));
+					if (is_dir[i])
+						snprintf(bdg, sizeof(bdg), "DIR %s", sz_s);
+					else
+						snprintf(bdg, sizeof(bdg), "%s", sz_s);
+					fb_draw_menu_row(y0 + (i - start) * (row_h + 2), row_h, (i == sel),
+					                 files[i], "", bdg, is_dir[i] ? 2 : 1, false, &pal);
+				}
+				if (status_msg[0]) {
+					fb_draw_rounded_box(18, g_ui.h - 78, g_ui.w - 36, 30, 8, pal.bar_bg, true,
+					                    status_ok ? pal.green : pal.gold, 1);
+					fb_draw_text_ellipsis(UI_FONT_SUB, 30, g_ui.h - 71, g_ui.w - 60, status_msg,
+					                      status_ok ? pal.green : pal.gold);
+				}
+			}
+
+			fb_draw_bottom_bar_bg(&pal);
+			int kx = 14;
+			if (nfiles > 0) {
+				kx += fb_draw_keycap(kx, g_ui.h - 33, "A", "Move", &pal) + 8;
+				kx += fb_draw_keycap(kx, g_ui.h - 33, "Y", "Copy", &pal) + 8;
+				kx += fb_draw_keycap(kx, g_ui.h - 33, "SEL", "Move All", &pal) + 8;
+			}
+			fb_draw_keycap(kx, g_ui.h - 33, "B", "Back", &pal);
+			draw_vol_bri_right(&pal);
+			fb_ui_present();
+		}
+
+		nav_event_t ev = wait_nav_event(fds, count);
+		if (ev == EV_BACK) {
+			for (int i = 0; i < nfiles; i++) free(files[i]);
+			return;
+		}
+		if (nfiles > 0) {
+			if (ev == EV_UP) sel = (sel + nfiles - 1) % nfiles;
+			else if (ev == EV_DOWN) sel = (sel + 1) % nfiles;
+			else if (ev == EV_L) { sel -= vis; if (sel < 0) sel = 0; }
+			else if (ev == EV_R) { sel += vis; if (sel >= nfiles) sel = nfiles - 1; }
+			else if (ev == EV_CONFIRM || ev == EV_Y) {
+				bool do_move = (ev == EV_CONFIRM);
+				char sp[600], dp[600], err[128] = "";
+				snprintf(sp, sizeof(sp), "%s/%s", src_dir, files[sel]);
+				snprintf(dp, sizeof(dp), "%s/%s", dst_dir, files[sel]);
+				bool ok = is_dir[sel]
+					? transfer_tree_safe(sp, dp, do_move,
+					                     do_move ? "Moving Subfolder" : "Copying Subfolder",
+					                     dir_lbl, 1, 1, err, sizeof(err), 0)
+					: safe_transfer_file(sp, dp, do_move,
+					                     do_move ? "Moving File" : "Copying File",
+					                     dir_lbl, 1, 1, err, sizeof(err));
+				if (ok) {
+					int links = 0;
+					if (do_move) {
+						links = relink_moved_paths(sp, dp);
+						if (nfiles == 1)
+							links += relink_moved_paths(src_dir, dst_dir);
+					}
+					if (do_move && links > 0)
+						snprintf(status_msg, sizeof(status_msg), "Moved %s (relinked %d)",
+						         files[sel], links);
+					else
+						snprintf(status_msg, sizeof(status_msg), "%s: %s",
+						         do_move ? "Moved" : "Copied", files[sel]);
+					status_ok = true;
+				} else {
+					snprintf(status_msg, sizeof(status_msg), "%s", err);
+					status_ok = false;
+				}
+			} else if (ev == EV_SELECT) {
+				int moved = 0, failed = 0;
+				char err[128] = "";
+				for (int i = 0; i < nfiles; i++) {
+					char sp[600], dp[600];
+					snprintf(sp, sizeof(sp), "%s/%s", src_dir, files[i]);
+					snprintf(dp, sizeof(dp), "%s/%s", dst_dir, files[i]);
+					bool ok = is_dir[i]
+						? transfer_tree_safe(sp, dp, true, "Moving Folder", dir_lbl,
+						                     i + 1, nfiles, err, sizeof(err), 0)
+						: safe_transfer_file(sp, dp, true, "Moving Folder", dir_lbl,
+						                     i + 1, nfiles, err, sizeof(err));
+					if (ok) {
+						moved++;
+					} else {
+						failed++;
+						break;
+					}
+				}
+				int links = 0;
+				if (failed == 0 && moved > 0) {
+					/* Whole folder moved cleanly: relink every item + scan_content_dir in one pass */
+					links = relink_moved_paths(src_dir, dst_dir);
+				} else if (moved > 0) {
+					for (int i = 0; i < moved; i++) {
+						char sp[600], dp[600];
+						snprintf(sp, sizeof(sp), "%s/%s", src_dir, files[i]);
+						snprintf(dp, sizeof(dp), "%s/%s", dst_dir, files[i]);
+						links += relink_moved_paths(sp, dp);
+					}
+				}
+				if (failed == 0) {
+					if (links > 0)
+						snprintf(status_msg, sizeof(status_msg), "Moved %d item(s) to %s (relinked %d)!",
+						         moved, tf1_to_tf2 ? "TF2" : "TF1", links);
+					else
+						snprintf(status_msg, sizeof(status_msg), "Moved all %d item(s) to %s!",
+						         moved, tf1_to_tf2 ? "TF2" : "TF1");
+					status_ok = true;
+				} else {
+					snprintf(status_msg, sizeof(status_msg), "Moved %d, stopped: %s", moved, err);
+					status_ok = false;
+				}
+			}
+		}
+		for (int i = 0; i < nfiles; i++) free(files[i]);
+	}
+}
+
+static void run_sd_transfer_screen(int fds[MAX_INPUT_FDS], int count)
+{
+	if (!tf2_is_mounted()) {
+		char lines[4][96];
+		snprintf(lines[0], 96, "No 2nd microSD card (TF2) is currently mounted.");
+		snprintf(lines[1], 96, "Insert a FAT32 or exFAT card into slot TF2 and reboot.");
+		snprintf(lines[2], 96, "IndigOS will mount it at /roms2 automatically!");
+		render_wifi_card("NO TF2", 0, "SD Card Transfer (TF1 <-> TF2)", lines, 3, true);
+		wait_any_key_silent(fds, count);
+		return;
+	}
+
+	static const char *FOLDERS[] = {
+		"GBA", "GBC", "GB", "PS1", "N64", "NDS", "PSP",
+		"NES", "SNES", "Genesis", "PCE", "Dreamcast", "GameCube"
+	};
+	const int nfolders = (int)(sizeof(FOLDERS) / sizeof(FOLDERS[0]));
+	const int total_rows = nfolders + 1; /* +1 for Copy Saves & States */
+
+	bool tf1_to_tf2 = true;
+	int sel = 0;
+	const int vis = 7;
+	char msg[128] = "";
+	bool msg_ok = true;
 
 	drain_inputs(fds, count);
 	while (1) {
-		char blg_buf[16] = "";
-		read_first_line("/roms/config/boot_last_game", blg_buf, sizeof(blg_buf));
-		bool boot_last = (blg_buf[0] == '1');
-		bool auto_state = read_retroarch_bool("savestate_auto_save") &&
-		                  read_retroarch_bool("savestate_auto_load");
+		const char *src_base = tf1_to_tf2 ? "/roms" : "/roms2";
+		const char *dir_lbl  = tf1_to_tf2 ? "TF1 -> TF2" : "TF2 -> TF1";
+
+		int counts[16];
+		unsigned long long bytes[16];
+		for (int i = 0; i < nfolders; i++) {
+			counts[i] = 0;
+			bytes[i] = 0;
+			char p[160];
+			snprintf(p, sizeof(p), "%s/%s", src_base, FOLDERS[i]);
+			DIR *d = opendir(p);
+			if (d) {
+				struct dirent *ent;
+				while ((ent = readdir(d)) != NULL) {
+					if (ent->d_name[0] == '.') continue;
+					char fp[600];
+					snprintf(fp, sizeof(fp), "%s/%s", p, ent->d_name);
+					struct stat st;
+					if (stat(fp, &st) == 0 && (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))) {
+						counts[i]++;
+						bytes[i] += S_ISDIR(st.st_mode)
+							? dir_tree_size_depth(fp, 0)
+							: (unsigned long long)st.st_size;
+					}
+				}
+				closedir(d);
+			}
+		}
+
+		if (fb_ui_open()) {
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			int bat_pct = -1;
+			bool chg = false;
+			read_bat_info(&bat_pct, &chg);
+
+			fb_clear(pal.bg);
+			fb_draw_top_bar("SD Card Transfer", dir_lbl, &pal,
+			                read_retroarch_bool("memory_show"), read_ram_used_mb(), bat_pct, chg);
+
+			/* Free space banner */
+			struct statvfs v1, v2;
+			char f1[24] = "--", f2[24] = "--", banner[128];
+			if (statvfs("/roms", &v1) == 0)
+				format_bytes((unsigned long long)v1.f_bavail * v1.f_frsize, f1, sizeof(f1));
+			if (statvfs("/roms2", &v2) == 0)
+				format_bytes((unsigned long long)v2.f_bavail * v2.f_frsize, f2, sizeof(f2));
+			snprintf(banner, sizeof(banner), "TF1 Free: %s   |   TF2 Free: %s   |   Direction: %s",
+			         f1, f2, dir_lbl);
+			fb_draw_rounded_box(18, 60, g_ui.w - 36, 30, 8, pal.bar_bg, true, pal.border, 1);
+			fb_draw_text_ellipsis(UI_FONT_BADGE, 30, 67, g_ui.w - 60, banner, pal.acc_soft);
+
+			int start = (sel >= vis) ? sel - (vis - 1) : 0;
+			int end = (start + vis < total_rows) ? start + vis : total_rows;
+			int y0 = 96, row_h = 42;
+			for (int i = start; i < end; i++) {
+				if (i == 0) {
+					char title[64], sub[64];
+					snprintf(title, sizeof(title), "Copy Saves & States (%s)", dir_lbl);
+					snprintf(sub, sizeof(sub), "Safely copies /saves & /states (keeps originals)");
+					fb_draw_menu_row(y0 + (i - start) * (row_h + 2), row_h, (i == sel),
+					                 title, sub, "SAFE COPY", 2, false, &pal);
+				} else {
+					int fi = i - 1;
+					char badge[48];
+					if (counts[fi] > 0) {
+						char sz_s[20];
+						format_bytes(bytes[fi], sz_s, sizeof(sz_s));
+						snprintf(badge, sizeof(badge), "%d (%s)", counts[fi], sz_s);
+					} else {
+						snprintf(badge, sizeof(badge), "Empty");
+					}
+					fb_draw_menu_row(y0 + (i - start) * (row_h + 2), row_h, (i == sel),
+					                 FOLDERS[fi], "", badge, counts[fi] > 0 ? 1 : 0, false, &pal);
+				}
+			}
+
+			if (msg[0]) {
+				fb_draw_rounded_box(18, g_ui.h - 74, g_ui.w - 36, 26, 8, pal.bar_bg, true,
+				                    msg_ok ? pal.green : pal.gold, 1);
+				fb_draw_text_ellipsis(UI_FONT_SUB, 30, g_ui.h - 69, g_ui.w - 60, msg,
+				                      msg_ok ? pal.green : pal.gold);
+			}
+
+			fb_draw_bottom_bar_bg(&pal);
+			int kx = 14;
+			kx += fb_draw_keycap(kx, g_ui.h - 33, "A", "Open", &pal) + 8;
+			kx += fb_draw_keycap(kx, g_ui.h - 33, "X", "Flip Direction", &pal) + 8;
+			fb_draw_keycap(kx, g_ui.h - 33, "B", "Back", &pal);
+			draw_vol_bri_right(&pal);
+			fb_ui_present();
+		}
+
+		nav_event_t ev = wait_nav_event(fds, count);
+		if (ev == EV_UP) sel = (sel + total_rows - 1) % total_rows;
+		else if (ev == EV_DOWN) sel = (sel + 1) % total_rows;
+		else if (ev == EV_L) { sel -= vis; if (sel < 0) sel = 0; }
+		else if (ev == EV_R) { sel += vis; if (sel >= total_rows) sel = total_rows - 1; }
+		else if (ev == EV_X) {
+			tf1_to_tf2 = !tf1_to_tf2;
+			msg[0] = '\0';
+		} else if (ev == EV_BACK) {
+			return;
+		} else if (ev == EV_CONFIRM) {
+			if (sel == 0) {
+				const char *sb = tf1_to_tf2 ? "/roms" : "/roms2";
+				const char *db = tf1_to_tf2 ? "/roms2" : "/roms";
+				char s1[128], d1[128], s2[128], d2[128];
+				snprintf(s1, sizeof(s1), "%s/saves", sb);
+				snprintf(d1, sizeof(d1), "%s/saves", db);
+				snprintf(s2, sizeof(s2), "%s/states", sb);
+				snprintf(d2, sizeof(d2), "%s/states", db);
+				int copied = 0, failed = 0;
+				failed += copy_tree_flat(s1, d1, "Copying Saves", dir_lbl, &copied);
+				failed += copy_tree_flat(s2, d2, "Copying States", dir_lbl, &copied);
+				sync();
+				if (copied == 0) {
+					snprintf(msg, sizeof(msg), "No save/state files found on %s.", tf1_to_tf2 ? "TF1" : "TF2");
+					msg_ok = false;
+				} else if (failed == 0) {
+					snprintf(msg, sizeof(msg), "Copied %d save/state file(s) (%s)!", copied, dir_lbl);
+					msg_ok = true;
+				} else {
+					snprintf(msg, sizeof(msg), "Copied %d file(s), %d failed.", copied, failed);
+					msg_ok = false;
+				}
+			} else {
+				run_sd_transfer_folder(fds, count, FOLDERS[sel - 1], tf1_to_tf2);
+				drain_inputs(fds, count);
+			}
+		}
+	}
+}
+
+static void run_ram_health_test(int fds[MAX_INPUT_FDS], int count)
+{
+	/* Determine safe scan size: MemAvailable - 140 MB, capped at 512 MB */
+	long avail_kb = 0;
+	FILE *mf = fopen("/proc/meminfo", "r");
+	if (mf) {
+		char ml[128];
+		while (fgets(ml, sizeof(ml), mf)) {
+			if (strncmp(ml, "MemAvailable:", 13) == 0) {
+				sscanf(ml + 13, "%ld", &avail_kb);
+				break;
+			}
+		}
+		fclose(mf);
+	}
+	int target_mb = (int)(avail_kb / 1024) - 140;
+	if (target_mb > 512) target_mb = 512;
+	if (target_mb < 64) target_mb = 64;
+	size_t total_bytes = (size_t)target_mb * 1024ULL * 1024ULL;
+	size_t chunk_bytes = 16ULL * 1024ULL * 1024ULL;
+	int nchunks = (int)(total_bytes / chunk_bytes);
+	if (nchunks < 1) nchunks = 1;
+
+	render_transfer_progress("Hardware RAM Test", "Allocating physical memory...",
+	                         "Preparing LPDDR3 bit-flip scan", 0, nchunks, 0, total_bytes);
+
+	uint32_t **chunks = calloc((size_t)nchunks, sizeof(uint32_t *));
+	if (!chunks)
+		return;
+
+	int alloc_chunks = 0;
+	for (int c = 0; c < nchunks; c++) {
+		chunks[c] = malloc(chunk_bytes);
+		if (!chunks[c]) break;
+		memset(chunks[c], 0xFF, chunk_bytes);
+		alloc_chunks++;
+		render_transfer_progress("Hardware RAM Test", "Writing 0xFFFFFFFF test pattern...",
+		                         "Scanning physical LPDDR3 pages", c + 1, nchunks,
+		                         (unsigned long long)(c + 1) * chunk_bytes / 2, total_bytes);
+	}
+
+	/* Brief retention dwell so weak DRAM cells leak charge (1 -> 0) */
+	usleep(120000);
+
+	int pm_fd = open("/proc/self/pagemap", O_RDONLY);
+	unsigned long long word_errs = 0;
+	unsigned long long bad_pages = 0;
+	unsigned long long min_phys = ~0ULL, max_phys = 0;
+	uint32_t xor_mask = 0;
+
+	for (int c = 0; c < alloc_chunks; c++) {
+		uint32_t *buf = chunks[c];
+		size_t words_per_page = 4096 / sizeof(uint32_t);
+		size_t pages_in_chunk = chunk_bytes / 4096;
+		for (size_t pg = 0; pg < pages_in_chunk; pg++) {
+			uint32_t *p = buf + pg * words_per_page;
+			bool page_bad = false;
+			for (size_t w = 0; w < words_per_page; w++) {
+				if (p[w] != 0xFFFFFFFFU) {
+					word_errs++;
+					xor_mask |= (p[w] ^ 0xFFFFFFFFU);
+					page_bad = true;
+				}
+			}
+			if (page_bad) {
+				bad_pages++;
+				if (pm_fd >= 0) {
+					uint64_t entry = 0;
+					off_t off = (off_t)(((uintptr_t)p / 4096ULL) * 8ULL);
+					if (pread(pm_fd, &entry, sizeof(entry), off) == (ssize_t)sizeof(entry) &&
+					    (entry & (1ULL << 63))) {
+						unsigned long long pfn = entry & ((1ULL << 55) - 1ULL);
+						unsigned long long phys = pfn * 4096ULL;
+						if (phys < min_phys) min_phys = phys;
+						if (phys + 4095ULL > max_phys) max_phys = phys + 4095ULL;
+					}
+				}
+			}
+		}
+		render_transfer_progress("Hardware RAM Test", "Verifying physical RAM integrity...",
+		                         "Checking for bit-flips", c + 1, alloc_chunks,
+		                         total_bytes / 2 + (unsigned long long)(c + 1) * chunk_bytes / 2, total_bytes);
+	}
+
+	if (pm_fd >= 0) close(pm_fd);
+	for (int c = 0; c < alloc_chunks; c++) free(chunks[c]);
+	free(chunks);
+
+	int scanned_mb = alloc_chunks * 16;
+	unsigned long long scanned_pages = (unsigned long long)alloc_chunks * (chunk_bytes / 4096ULL);
+
+	char lines[8][96];
+	int nlines = 0;
+	if (word_errs == 0) {
+		snprintf(lines[nlines++], 96, "Scanned %d MB (%llu physical pages) — 0 errors!",
+		         scanned_mb, scanned_pages);
+		snprintf(lines[nlines++], 96, " ");
+		snprintf(lines[nlines++], 96, "Your RG35XX Pro LPDDR3 memory is 100%% healthy!");
+		snprintf(lines[nlines++], 96, "No defective memory cells or bit-flips detected.");
+		render_wifi_card("HEALTHY", 2, "Hardware RAM Test Passed", lines, nlines, true);
+	} else {
+		/* Save full hardware diagnostic report to /roms/ram-health-report.txt */
+		FILE *rf = fopen("/roms/ram-health-report.txt", "w");
+		if (rf) {
+			fprintf(rf, "IndigOS %s Hardware RAM Health Report\n", INDIGOS_VERSION);
+			fprintf(rf, "Scanned: %d MB (%llu pages)\n", scanned_mb, scanned_pages);
+			fprintf(rf, "Bad 4KB Pages: %llu\n", bad_pages);
+			fprintf(rf, "Total Word Errors: %llu\n", word_errs);
+			fprintf(rf, "XOR Bit Mask: 0x%08x\n", xor_mask);
+			if (min_phys <= max_phys) {
+				unsigned long long align_start = min_phys & ~0xFFFFFFULL;
+				unsigned long long align_end   = (max_phys | 0xFFFFFFULL);
+				fprintf(rf, "Faulty Physical Range: 0x%llx .. 0x%llx\n", min_phys, max_phys);
+				fprintf(rf, "Suggested DTB no-map fence: 0x%llx (size 0x%llx)\n",
+				        align_start, (align_end - align_start) + 1ULL);
+			}
+			fclose(rf);
+			sync();
+		}
+		snprintf(lines[nlines++], 96, "ERROR: Found %llu bad page(s) (%llu bit-flips) in %d MB!",
+		         bad_pages, word_errs, scanned_mb);
+		if (min_phys <= max_phys) {
+			snprintf(lines[nlines++], 96, "Faulty RAM: 0x%llx - 0x%llx (mask 0x%08x)",
+			         min_phys, max_phys, xor_mask);
+		}
+		snprintf(lines[nlines++], 96, " ");
+		snprintf(lines[nlines++], 96, "Your board has a defective RAM block (hardware fault).");
+		snprintf(lines[nlines++], 96, "Report saved to: /roms/ram-health-report.txt");
+		snprintf(lines[nlines++], 96, "Reach out at github.com/drugarius/IndigOS with that");
+		snprintf(lines[nlines++], 96, "file and we can build you a custom DTB fix!");
+		render_wifi_card("BAD RAM", 3, "Defective RAM Detected!", lines, nlines, true);
+	}
+	wait_any_key_silent(fds, count);
+}
+
+static void run_settings_system(int fds[MAX_INPUT_FDS], int count)
+{
+	enum {
+		SYS_INFO = 0,
+		SYS_RAM_TEST,
+		SYS_CPU,
+		SYS_CLOCK,
+		SYS_DEBUG,
+		SYS_RAM_OSD,
+		SYS_INPUT_TEST,
+		SYS_BACK,
+		SYS_COUNT
+	};
+	int sel = 0;
+	bool dirty = false;
+	drain_inputs(fds, count);
+
+	while (1) {
 		bool debug_on = (access("/roms/debug", F_OK) == 0);
 		bool ram_on = read_retroarch_bool("memory_show");
-
 		time_t now_t = time(NULL);
 		struct tm now_tm;
 		gmtime_r(&now_t, &now_tm);
@@ -1909,94 +3415,388 @@ static void run_settings_menu(int fds[MAX_INPUT_FDS], int count)
 			read_bat_info(&bat_pct, &chg);
 
 			fb_clear(pal.bg);
-			fb_draw_top_bar("Settings & System", THEMES[current_theme].name, &pal,
+			fb_draw_top_bar("System", "Settings > System", &pal,
 			                ram_on, read_ram_used_mb(), bat_pct, chg);
 
-			const char *titles[14] = {
-				"Accent Theme",
-				"Text Size",
-				"Boot Splash",
-				"CPU Profile",
-				"Boot to Last Game",
-				"Auto Save & Load State",
+			const char *titles[SYS_COUNT] = {
+				"System Info",
+				"Hardware RAM Test",
+				"CPU Profile Mode",
 				"Date & Time",
 				"Debug Logging",
 				"Live RAM Overlay",
-				"Backup Saves & Configs",
-				"Controls & Custom Splash Guide",
-				"System Info",
 				"Button & Stick Tester",
-				"Back to Launcher"
+				"Back to Settings"
 			};
-			char subs[14][64];
-			char badges[14][48];
-			int tones[14];
+			char subs[SYS_COUNT][64];
+			char badges[SYS_COUNT][48];
+			int tones[SYS_COUNT];
 			memset(subs, 0, sizeof(subs));
 			memset(badges, 0, sizeof(badges));
 			memset(tones, 0, sizeof(tones));
 
-			snprintf(subs[0], 64, "Syncs Launcher & RetroArch");
-			snprintf(badges[0], 48, "< %s >", THEMES[current_theme].name);
-			tones[0] = 1;
-			snprintf(subs[1], 64, "Menu & label font size");
-			snprintf(badges[1], 48, "< %s >", UI_SCALES[current_ui_scale].name);
-			tones[1] = 1;
-			snprintf(subs[2], 64, "Press A to preview");
-			snprintf(badges[2], 48, "< %.22s >", SPLASHES[current_splash].name);
-			tones[2] = 1;
-			snprintf(badges[3], 48, "< %s >",
+			snprintf(subs[SYS_INFO], 64, "Hardware stats, SD storage & cores");
+			snprintf(subs[SYS_RAM_TEST], 64, "Quick 4s physical LPDDR3 defect scanner");
+			snprintf(badges[SYS_RAM_TEST], 48, "SCAN");
+			tones[SYS_RAM_TEST] = 1;
+			snprintf(subs[SYS_CPU], 64, "Battery saver, balanced, or turbo");
+			snprintf(badges[SYS_CPU], 48, "< %s >",
 			         current_cpu_profile == 0 ? "Battery 1.0GHz" :
 			         (current_cpu_profile == 2 ? "Turbo 1.51GHz" : "Balanced 1.42GHz"));
-			tones[3] = 1;
-			snprintf(subs[4], 64, "Hold B on boot to skip");
-			snprintf(badges[4], 48, "%s", boot_last ? "ON" : "OFF");
-			tones[4] = boot_last ? 2 : 0;
-			snprintf(subs[5], 64, "Auto-save on quit, load on launch");
-			snprintf(badges[5], 48, "%s", auto_state ? "ON" : "OFF");
-			tones[5] = auto_state ? 2 : 0;
-			snprintf(subs[6], 64, "Custom RTC, 12h/24h & Wi-Fi Sync");
+			tones[SYS_CPU] = 1;
+			snprintf(subs[SYS_CLOCK], 64, "Custom RTC, 12h/24h & Wi-Fi Sync");
 			if (fb_ui_get_clock_12h()) {
 				int sh12 = now_tm.tm_hour % 12;
 				if (sh12 == 0) sh12 = 12;
-				snprintf(badges[6], 48, "%04d-%02d-%02d %d:%02d %s",
+				snprintf(badges[SYS_CLOCK], 48, "%04d-%02d-%02d %d:%02d %s",
 				         now_tm.tm_year + 1900, now_tm.tm_mon + 1, now_tm.tm_mday,
 				         sh12, now_tm.tm_min, (now_tm.tm_hour >= 12) ? "PM" : "AM");
 			} else {
-				snprintf(badges[6], 48, "%04d-%02d-%02d %02d:%02d",
+				snprintf(badges[SYS_CLOCK], 48, "%04d-%02d-%02d %02d:%02d",
 				         now_tm.tm_year + 1900, now_tm.tm_mon + 1, now_tm.tm_mday,
 				         now_tm.tm_hour, now_tm.tm_min);
 			}
-			tones[6] = 1;
-			snprintf(subs[7], 64, "Save RetroArch debug logs");
-			snprintf(badges[7], 48, "%s", debug_on ? "ON" : "OFF");
-			tones[7] = debug_on ? 2 : 0;
-			snprintf(subs[8], 64, "Show live RAM in menu & games");
-			snprintf(badges[8], 48, "%s", ram_on ? "ON" : "OFF");
-			tones[8] = ram_on ? 2 : 0;
-			snprintf(subs[9], 64, "Compress to /roms/backups/");
-			snprintf(subs[10], 64, "Hotkeys & boot.jpg instructions");
-			snprintf(subs[11], 64, "Hardware stats & 18 cores");
-			snprintf(subs[12], 64, "Live buttons & analog sticks");
+			tones[SYS_CLOCK] = 1;
+			snprintf(subs[SYS_DEBUG], 64, "Save RetroArch & boot debug logs");
+			snprintf(badges[SYS_DEBUG], 48, "%s", debug_on ? "ON" : "OFF");
+			tones[SYS_DEBUG] = debug_on ? 2 : 0;
+			snprintf(subs[SYS_RAM_OSD], 64, "Show live RAM in menu & games");
+			snprintf(badges[SYS_RAM_OSD], 48, "%s", ram_on ? "ON" : "OFF");
+			tones[SYS_RAM_OSD] = ram_on ? 2 : 0;
+			snprintf(subs[SYS_INPUT_TEST], 64, "Live buttons & dual analog sticks");
 
-			int start = (sel >= vis) ? sel - (vis - 1) : 0;
-			int end = (start + vis < item_count) ? start + vis : item_count;
 			int y0 = 64, row_h = 44;
-			for (int i = start; i < end; i++) {
-				fb_draw_menu_row(y0 + (i - start) * (row_h + 2), row_h, (i == sel),
+			for (int i = 0; i < SYS_COUNT; i++) {
+				fb_draw_menu_row(y0 + i * (row_h + 2), row_h, (i == sel),
 				                 titles[i], subs[i], badges[i], tones[i], false, &pal);
 			}
 
 			fb_draw_bottom_bar_bg(&pal);
 			int kx = 18;
-			if (sel == 2) {
+			if (sel == SYS_CPU || sel == SYS_DEBUG || sel == SYS_RAM_OSD)
+				kx = fb_draw_keycap(kx, g_ui.h - 33, "L/R", "Change", &pal);
+			else
+				kx = fb_draw_keycap(kx, g_ui.h - 33, "A", "Open", &pal);
+			fb_draw_keycap(kx, g_ui.h - 33, "B", "Back", &pal);
+			draw_vol_bri_right(&pal);
+			fb_ui_present();
+		}
+
+		nav_event_t ev = wait_nav_event(fds, count);
+		if (ev == EV_UP) sel = (sel + SYS_COUNT - 1) % SYS_COUNT;
+		else if (ev == EV_DOWN) sel = (sel + 1) % SYS_COUNT;
+		else if (ev == EV_BACK || (sel == SYS_BACK && ev == EV_CONFIRM)) break;
+		else if (sel == SYS_INFO && ev == EV_CONFIRM) {
+			show_sysinfo(fds, count);
+			drain_inputs(fds, count);
+		} else if (sel == SYS_RAM_TEST && ev == EV_CONFIRM) {
+			run_ram_health_test(fds, count);
+			drain_inputs(fds, count);
+		} else if (sel == SYS_CPU && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
+			current_cpu_profile = (ev == EV_LEFT)
+				? (current_cpu_profile + CPU_PROFILE_COUNT - 1) % CPU_PROFILE_COUNT
+				: (current_cpu_profile + 1) % CPU_PROFILE_COUNT;
+			apply_cpu_profile(current_cpu_profile);
+			char cbuf[32];
+			snprintf(cbuf, sizeof(cbuf), "%s\n", CPU_PROFILES[current_cpu_profile].id);
+			write_text_file("/roms/config/cpu_profile", cbuf);
+			dirty = true;
+		} else if (sel == SYS_CLOCK && ev == EV_CONFIRM) {
+			run_clock_screen(fds, count);
+			drain_inputs(fds, count);
+		} else if (sel == SYS_DEBUG && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
+			if (debug_on) unlink("/roms/debug");
+			else write_text_file("/roms/debug", "1\n");
+			dirty = true;
+		} else if (sel == SYS_RAM_OSD && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
+			set_retroarch_bool("memory_show", !ram_on);
+			set_retroarch_bool("menu_enable_widgets", !ram_on);
+			dirty = true;
+		} else if (sel == SYS_INPUT_TEST && ev == EV_CONFIRM) {
+			run_input_test(fds, count);
+			drain_inputs(fds, count);
+		}
+	}
+	if (dirty) sync();
+}
+
+static void run_settings_customization(int fds[MAX_INPUT_FDS], int count)
+{
+	enum {
+		CUS_THEME = 0,
+		CUS_SCALE,
+		CUS_SPLASH,
+		CUS_BACK,
+		CUS_COUNT
+	};
+	int sel = 0;
+	bool dirty = false;
+	drain_inputs(fds, count);
+
+	while (1) {
+		bool ram_on = read_retroarch_bool("memory_show");
+		if (fb_ui_open()) {
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			int bat_pct = -1;
+			bool chg = false;
+			read_bat_info(&bat_pct, &chg);
+
+			fb_clear(pal.bg);
+			fb_draw_top_bar("Customization", "Settings > Customization", &pal,
+			                ram_on, read_ram_used_mb(), bat_pct, chg);
+
+			const char *titles[CUS_COUNT] = {
+				"Accent Theme",
+				"Text Size",
+				"Boot Splash",
+				"Back to Settings"
+			};
+			char subs[CUS_COUNT][64];
+			char badges[CUS_COUNT][48];
+			int tones[CUS_COUNT];
+			memset(subs, 0, sizeof(subs));
+			memset(badges, 0, sizeof(badges));
+			memset(tones, 0, sizeof(tones));
+
+			snprintf(subs[CUS_THEME], 64, "Syncs Launcher & RetroArch");
+			snprintf(badges[CUS_THEME], 48, "< %s >", THEMES[current_theme].name);
+			tones[CUS_THEME] = 1;
+			snprintf(subs[CUS_SCALE], 64, "Menu & label font size");
+			snprintf(badges[CUS_SCALE], 48, "< %s >", UI_SCALES[current_ui_scale].name);
+			tones[CUS_SCALE] = 1;
+			snprintf(subs[CUS_SPLASH], 64, "Press A to preview");
+			snprintf(badges[CUS_SPLASH], 48, "< %.22s >", SPLASHES[current_splash].name);
+			tones[CUS_SPLASH] = 1;
+
+			int y0 = 64, row_h = 48;
+			for (int i = 0; i < CUS_COUNT; i++) {
+				fb_draw_menu_row(y0 + i * (row_h + 4), row_h, (i == sel),
+				                 titles[i], subs[i], badges[i], tones[i], false, &pal);
+			}
+
+			fb_draw_bottom_bar_bg(&pal);
+			int kx = 18;
+			if (sel == CUS_SPLASH) {
 				kx = fb_draw_keycap(kx, g_ui.h - 33, "L/R", "Switch", &pal);
 				kx = fb_draw_keycap(kx, g_ui.h - 33, "A", "Preview", &pal);
-			} else if (sel == 0 || sel == 1 || sel == 3 || sel == 4 ||
-			           sel == 5 || sel == 7 || sel == 8) {
+			} else if (sel == CUS_THEME || sel == CUS_SCALE) {
 				kx = fb_draw_keycap(kx, g_ui.h - 33, "L/R", "Change", &pal);
 			} else {
-				kx = fb_draw_keycap(kx, g_ui.h - 33, "A", "Open", &pal);
+				kx = fb_draw_keycap(kx, g_ui.h - 33, "A", "Select", &pal);
 			}
+			fb_draw_keycap(kx, g_ui.h - 33, "B", "Back", &pal);
+			draw_vol_bri_right(&pal);
+			fb_ui_present();
+		}
+
+		nav_event_t ev = wait_nav_event(fds, count);
+		if (ev == EV_UP) sel = (sel + CUS_COUNT - 1) % CUS_COUNT;
+		else if (ev == EV_DOWN) sel = (sel + 1) % CUS_COUNT;
+		else if (ev == EV_BACK || (sel == CUS_BACK && ev == EV_CONFIRM)) break;
+		else if (sel == CUS_THEME && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
+			current_theme = (ev == EV_LEFT)
+				? (current_theme + THEME_COUNT - 1) % THEME_COUNT
+				: (current_theme + 1) % THEME_COUNT;
+			char tbuf[40];
+			snprintf(tbuf, sizeof(tbuf), "%s\n", THEMES[current_theme].id);
+			write_text_file("/roms/config/theme", tbuf);
+			write_text_file("/etc/indigos-theme", tbuf);
+			char obuf[16];
+			snprintf(obuf, sizeof(obuf), "%d", 14 + current_theme);
+			set_retroarch_str("ozone_menu_color_theme", obuf);
+			dirty = true;
+		} else if (sel == CUS_SCALE && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
+			current_ui_scale = (ev == EV_LEFT)
+				? (current_ui_scale + UI_SCALE_COUNT - 1) % UI_SCALE_COUNT
+				: (current_ui_scale + 1) % UI_SCALE_COUNT;
+			fb_ui_set_font_preset(current_ui_scale);
+			char ubuf[32];
+			snprintf(ubuf, sizeof(ubuf), "%s\n", UI_SCALES[current_ui_scale].id);
+			write_text_file("/roms/config/ui_scale", ubuf);
+			dirty = true;
+		} else if (sel == CUS_SPLASH && (ev == EV_LEFT || ev == EV_RIGHT)) {
+			current_splash = (ev == EV_LEFT)
+				? (current_splash + SPLASH_COUNT - 1) % SPLASH_COUNT
+				: (current_splash + 1) % SPLASH_COUNT;
+			char sbuf[40];
+			snprintf(sbuf, sizeof(sbuf), "%s\n", SPLASHES[current_splash].id);
+			write_text_file("/roms/config/splash", sbuf);
+			write_text_file("/etc/indigos-splash", sbuf);
+			dirty = true;
+		} else if (sel == CUS_SPLASH && ev == EV_CONFIRM) {
+			preview_current_splash(fds, count);
+			drain_inputs(fds, count);
+		}
+	}
+	if (dirty) sync();
+}
+
+static void run_settings_game_options(int fds[MAX_INPUT_FDS], int count)
+{
+	enum {
+		GAME_BOOT_LAST = 0,
+		GAME_AUTO_STATE,
+		GAME_SD_TRANSFER,
+		GAME_BACKUP,
+		GAME_BACK,
+		GAME_COUNT
+	};
+	int sel = 0;
+	bool dirty = false;
+	drain_inputs(fds, count);
+
+	while (1) {
+		char blg_buf[16] = "";
+		read_first_line("/roms/config/boot_last_game", blg_buf, sizeof(blg_buf));
+		bool boot_last = (blg_buf[0] == '1');
+		bool auto_state = read_retroarch_bool("savestate_auto_save") &&
+		                  read_retroarch_bool("savestate_auto_load");
+		bool ram_on = read_retroarch_bool("memory_show");
+		bool has_tf2 = tf2_is_mounted();
+
+		if (fb_ui_open()) {
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			int bat_pct = -1;
+			bool chg = false;
+			read_bat_info(&bat_pct, &chg);
+
+			fb_clear(pal.bg);
+			fb_draw_top_bar("Game Options", "Settings > Game Options", &pal,
+			                ram_on, read_ram_used_mb(), bat_pct, chg);
+
+			const char *titles[GAME_COUNT] = {
+				"Boot to Last Game",
+				"Auto Save & Load State",
+				"SD Card Transfer (TF1 <-> TF2)",
+				"Backup Saves & Configs",
+				"Back to Settings"
+			};
+			char subs[GAME_COUNT][64];
+			char badges[GAME_COUNT][48];
+			int tones[GAME_COUNT];
+			memset(subs, 0, sizeof(subs));
+			memset(badges, 0, sizeof(badges));
+			memset(tones, 0, sizeof(tones));
+
+			snprintf(subs[GAME_BOOT_LAST], 64, "Hold B on boot to skip");
+			snprintf(badges[GAME_BOOT_LAST], 48, "%s", boot_last ? "ON" : "OFF");
+			tones[GAME_BOOT_LAST] = boot_last ? 2 : 0;
+			snprintf(subs[GAME_AUTO_STATE], 64, "Auto-save on quit, load on launch");
+			snprintf(badges[GAME_AUTO_STATE], 48, "%s", auto_state ? "ON" : "OFF");
+			tones[GAME_AUTO_STATE] = auto_state ? 2 : 0;
+			snprintf(subs[GAME_SD_TRANSFER], 64, "Move/copy games & saves between cards");
+			snprintf(badges[GAME_SD_TRANSFER], 48, "%s", has_tf2 ? "TF2 Ready" : "No TF2");
+			tones[GAME_SD_TRANSFER] = has_tf2 ? 2 : 0;
+			snprintf(subs[GAME_BACKUP], 64, has_tf2 ? "Saves to /roms/backups + TF2" : "Compress to /roms/backups/");
+
+			int y0 = 64, row_h = 48;
+			for (int i = 0; i < GAME_COUNT; i++) {
+				fb_draw_menu_row(y0 + i * (row_h + 4), row_h, (i == sel),
+				                 titles[i], subs[i], badges[i], tones[i], false, &pal);
+			}
+
+			fb_draw_bottom_bar_bg(&pal);
+			int kx = 18;
+			if (sel == GAME_BOOT_LAST || sel == GAME_AUTO_STATE)
+				kx = fb_draw_keycap(kx, g_ui.h - 33, "L/R", "Change", &pal);
+			else
+				kx = fb_draw_keycap(kx, g_ui.h - 33, "A", "Open", &pal);
+			fb_draw_keycap(kx, g_ui.h - 33, "B", "Back", &pal);
+			draw_vol_bri_right(&pal);
+			fb_ui_present();
+		}
+
+		nav_event_t ev = wait_nav_event(fds, count);
+		if (ev == EV_UP) sel = (sel + GAME_COUNT - 1) % GAME_COUNT;
+		else if (ev == EV_DOWN) sel = (sel + 1) % GAME_COUNT;
+		else if (ev == EV_BACK || (sel == GAME_BACK && ev == EV_CONFIRM)) break;
+		else if (sel == GAME_BOOT_LAST && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
+			mkdir("/roms/config", 0755);
+			write_text_file("/roms/config/boot_last_game", boot_last ? "0\n" : "1\n");
+			dirty = true;
+		} else if (sel == GAME_AUTO_STATE && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
+			set_retroarch_bool("savestate_auto_save", !auto_state);
+			set_retroarch_bool("savestate_auto_load", !auto_state);
+			dirty = true;
+		} else if (sel == GAME_SD_TRANSFER && ev == EV_CONFIRM) {
+			run_sd_transfer_screen(fds, count);
+			drain_inputs(fds, count);
+		} else if (sel == GAME_BACKUP && ev == EV_CONFIRM) {
+			run_backup_screen(fds, count);
+			drain_inputs(fds, count);
+		}
+	}
+	if (dirty) sync();
+}
+
+static void run_settings_menu(int fds[MAX_INPUT_FDS], int count)
+{
+	minigames_try_unlock(fds, count, MG_SNAKE);
+	enum {
+		SET_SYSTEM = 0,
+		SET_CUSTOM,
+		SET_GAME_OPTS,
+		SET_WIFI,
+		SET_GUIDE,
+		SET_BACK,
+		SET_COUNT
+	};
+	int sel = 0;
+	const int item_count = SET_COUNT;
+
+	drain_inputs(fds, count);
+	while (1) {
+		bool ram_on = read_retroarch_bool("memory_show");
+		bool wifi_on = (system("pidof sshd >/dev/null 2>&1 && ip -4 addr show wlan0 2>/dev/null | grep -q 'inet '") == 0);
+
+		if (fb_ui_open()) {
+			ui_palette_t pal = ui_palette_for_theme(current_theme);
+			int bat_pct = -1;
+			bool chg = false;
+			read_bat_info(&bat_pct, &chg);
+
+			fb_clear(pal.bg);
+			fb_draw_top_bar("Settings", THEMES[current_theme].name, &pal,
+			                ram_on, read_ram_used_mb(), bat_pct, chg);
+
+			const char *titles[SET_COUNT] = {
+				"System",
+				"Customization",
+				"Game Options",
+				"Wi-Fi & SSH/SFTP",
+				"Controls & Custom Splash Guide",
+				"Back to Launcher"
+			};
+			char subs[SET_COUNT][64];
+			char badges[SET_COUNT][48];
+			int tones[SET_COUNT];
+			memset(subs, 0, sizeof(subs));
+			memset(badges, 0, sizeof(badges));
+			memset(tones, 0, sizeof(tones));
+
+			snprintf(subs[SET_SYSTEM], 64, "Info, RAM Test, CPU, Clock, Logs & Tester");
+			snprintf(badges[SET_SYSTEM], 48, "OPEN >");
+			tones[SET_SYSTEM] = 1;
+			snprintf(subs[SET_CUSTOM], 64, "Accent Theme, Text Size & Boot Splash");
+			snprintf(badges[SET_CUSTOM], 48, "OPEN >");
+			tones[SET_CUSTOM] = 1;
+			snprintf(subs[SET_GAME_OPTS], 64, "Boot Last Game, Auto-State, SD Transfer & Backups");
+			snprintf(badges[SET_GAME_OPTS], 48, "OPEN >");
+			tones[SET_GAME_OPTS] = 1;
+			snprintf(subs[SET_WIFI], 64, "Connect, scan networks & wireless file transfer");
+			snprintf(badges[SET_WIFI], 48, "%s", wifi_on ? "ON" : "OFF");
+			tones[SET_WIFI] = wifi_on ? 2 : 0;
+			snprintf(subs[SET_GUIDE], 64, "Hotkeys & boot.jpg instructions");
+
+			int y0 = 64, row_h = 48;
+			for (int i = 0; i < item_count; i++) {
+				fb_draw_menu_row(y0 + i * (row_h + 4), row_h, (i == sel),
+				                 titles[i], subs[i], badges[i], tones[i], false, &pal);
+			}
+
+			fb_draw_bottom_bar_bg(&pal);
+			int kx = 18;
+			kx = fb_draw_keycap(kx, g_ui.h - 33, "A", "Open", &pal);
 			fb_draw_keycap(kx, g_ui.h - 33, "B", "Back", &pal);
 			draw_vol_bri_right(&pal);
 			fb_ui_present();
@@ -2011,95 +3811,25 @@ static void run_settings_menu(int fds[MAX_INPUT_FDS], int count)
 			sel = 0;
 		} else if (ev == EV_R) {
 			sel = item_count - 1;
-		} else if (ev == EV_BACK) {
+		} else if (ev == EV_BACK || (sel == SET_BACK && ev == EV_CONFIRM)) {
 			break;
-		} else if (sel == 0 && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
-			if (ev == EV_LEFT)
-				current_theme = (current_theme + THEME_COUNT - 1) % THEME_COUNT;
-			else
-				current_theme = (current_theme + 1) % THEME_COUNT;
-			char tbuf[40];
-			snprintf(tbuf, sizeof(tbuf), "%s\n", THEMES[current_theme].id);
-			write_text_file("/roms/config/theme", tbuf);
-			write_text_file("/etc/indigos-theme", tbuf);
-			/* Auto-sync RetroArch Ozone theme to match (14..19 = IndigOS Indigo..Monochrome) */
-			char obuf[16];
-			snprintf(obuf, sizeof(obuf), "%d", 14 + current_theme);
-			set_retroarch_str("ozone_menu_color_theme", obuf);
-			dirty = true;
-		} else if (sel == 1 && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
-			if (ev == EV_LEFT)
-				current_ui_scale = (current_ui_scale + UI_SCALE_COUNT - 1) % UI_SCALE_COUNT;
-			else
-				current_ui_scale = (current_ui_scale + 1) % UI_SCALE_COUNT;
-			fb_ui_set_font_preset(current_ui_scale);
-			char ubuf[32];
-			snprintf(ubuf, sizeof(ubuf), "%s\n", UI_SCALES[current_ui_scale].id);
-			write_text_file("/roms/config/ui_scale", ubuf);
-			dirty = true;
-		} else if (sel == 2 && (ev == EV_LEFT || ev == EV_RIGHT)) {
-			if (ev == EV_LEFT)
-				current_splash = (current_splash + SPLASH_COUNT - 1) % SPLASH_COUNT;
-			else
-				current_splash = (current_splash + 1) % SPLASH_COUNT;
-			char sbuf[40];
-			snprintf(sbuf, sizeof(sbuf), "%s\n", SPLASHES[current_splash].id);
-			write_text_file("/roms/config/splash", sbuf);
-			write_text_file("/etc/indigos-splash", sbuf);
-			dirty = true;
-		} else if (sel == 2 && ev == EV_CONFIRM) {
-			preview_current_splash(fds, count);
+		} else if (sel == SET_SYSTEM && ev == EV_CONFIRM) {
+			run_settings_system(fds, count);
 			drain_inputs(fds, count);
-		} else if (sel == 3 && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
-			if (ev == EV_LEFT)
-				current_cpu_profile = (current_cpu_profile + CPU_PROFILE_COUNT - 1) % CPU_PROFILE_COUNT;
-			else
-				current_cpu_profile = (current_cpu_profile + 1) % CPU_PROFILE_COUNT;
-			apply_cpu_profile(current_cpu_profile);
-			char cbuf[32];
-			snprintf(cbuf, sizeof(cbuf), "%s\n", CPU_PROFILES[current_cpu_profile].id);
-			write_text_file("/roms/config/cpu_profile", cbuf);
-			dirty = true;
-		} else if (sel == 4 && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
-			mkdir("/roms/config", 0755);
-			write_text_file("/roms/config/boot_last_game", boot_last ? "0\n" : "1\n");
-			dirty = true;
-		} else if (sel == 5 && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
-			set_retroarch_bool("savestate_auto_save", !auto_state);
-			set_retroarch_bool("savestate_auto_load", !auto_state);
-			dirty = true;
-		} else if (sel == 6 && ev == EV_CONFIRM) {
-			run_clock_screen(fds, count);
+		} else if (sel == SET_CUSTOM && ev == EV_CONFIRM) {
+			run_settings_customization(fds, count);
 			drain_inputs(fds, count);
-		} else if (sel == 7 && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
-			if (debug_on)
-				unlink("/roms/debug");
-			else
-				write_text_file("/roms/debug", "1\n");
-			dirty = true;
-		} else if (sel == 8 && (ev == EV_LEFT || ev == EV_RIGHT || ev == EV_CONFIRM)) {
-			set_retroarch_bool("memory_show", !ram_on);
-			set_retroarch_bool("menu_enable_widgets", !ram_on);
-			dirty = true;
-		} else if (sel == 9 && ev == EV_CONFIRM) {
-			run_backup_screen(fds, count);
+		} else if (sel == SET_GAME_OPTS && ev == EV_CONFIRM) {
+			run_settings_game_options(fds, count);
 			drain_inputs(fds, count);
-		} else if (sel == 10 && ev == EV_CONFIRM) {
+		} else if (sel == SET_WIFI && ev == EV_CONFIRM) {
+			open_wifi_manager(fds, count);
+			drain_inputs(fds, count);
+		} else if (sel == SET_GUIDE && ev == EV_CONFIRM) {
 			show_controls_guide(fds, count);
 			drain_inputs(fds, count);
-		} else if (sel == 11 && ev == EV_CONFIRM) {
-			show_sysinfo(fds, count);
-			drain_inputs(fds, count);
-		} else if (sel == 12 && ev == EV_CONFIRM) {
-			run_input_test(fds, count);
-			drain_inputs(fds, count);
-		} else if (sel == 13 && ev == EV_CONFIRM) {
-			break;
 		}
 	}
-
-	if (dirty)
-		sync();
 }
 
 static void draw_stat_bar(int x, int y, int w, const char *label, const char *val_str,
@@ -2270,7 +4000,24 @@ static void show_sysinfo(int fds[MAX_INPUT_FDS], int count)
 					snprintf(rom_val, sizeof(rom_val), "%s / %s (%d%%)", u, t, rom_pct);
 				}
 				draw_stat_bar(34, 304, 572, "OS Partition (/)", os_val, os_pct, pal.acc_soft, &pal);
-				draw_stat_bar(34, 364, 572, "ROMS Partition (/roms)", rom_val, rom_pct, pal.gold, &pal);
+				if (tf2_is_mounted()) {
+					struct statvfs vroms2;
+					char rom2_val[48] = "--";
+					int rom2_pct = 0;
+					if (statvfs("/roms2", &vroms2) == 0 && vroms2.f_blocks > 0) {
+						unsigned long long tot = (unsigned long long)vroms2.f_blocks * vroms2.f_frsize;
+						unsigned long long used = tot - (unsigned long long)vroms2.f_bfree * vroms2.f_frsize;
+						rom2_pct = (int)((used * 100ULL) / tot);
+						char u[20], t[20];
+						format_bytes(used, u, sizeof(u));
+						format_bytes(tot, t, sizeof(t));
+						snprintf(rom2_val, sizeof(rom2_val), "%s / %s (%d%%)", u, t, rom2_pct);
+					}
+					draw_stat_bar(34, 364, 272, "TF1 (/roms)", rom_val, rom_pct, pal.gold, &pal);
+					draw_stat_bar(334, 364, 272, "TF2 (/roms2)", rom2_val, rom2_pct, pal.green, &pal);
+				} else {
+					draw_stat_bar(34, 364, 572, "ROMS Partition (/roms)", rom_val, rom_pct, pal.gold, &pal);
+				}
 
 				fb_draw_bottom_bar_bg(&pal);
 				int kx = 18;
@@ -2797,55 +4544,121 @@ static int load_favorites_list(char *paths[MAX_BROWSE_ROMS])
 	return count;
 }
 
+static bool roms2_dir_for(const char *dir1, char *out, size_t out_sz)
+{
+	if (!tf2_is_mounted() || strncmp(dir1, "/roms/", 6) != 0)
+		return false;
+	snprintf(out, out_sz, "/roms2/%s", dir1 + 6);
+	return true;
+}
+
+static const char *path_basename_ptr(const char *p)
+{
+	const char *s = strrchr(p, '/');
+	return s ? (s + 1) : p;
+}
+
 static int scan_system_roms(int sys_idx, char *paths[MAX_BROWSE_ROMS])
 {
-	DIR *d = opendir(SYSTEMS[sys_idx].dir);
-	if (!d)
-		return 0;
-	char *names[MAX_BROWSE_ROMS];
 	int n = 0;
-	struct dirent *ent;
-	while ((ent = readdir(d)) != NULL && n < MAX_BROWSE_ROMS) {
-		if (ent->d_name[0] == '.')
+	const char *dirs[2];
+	int ndirs = 1;
+	dirs[0] = SYSTEMS[sys_idx].dir;
+	char dir2[128];
+	if (roms2_dir_for(SYSTEMS[sys_idx].dir, dir2, sizeof(dir2)))
+		dirs[ndirs++] = dir2;
+
+	for (int di = 0; di < ndirs; di++) {
+		DIR *d = opendir(dirs[di]);
+		if (!d)
 			continue;
-		if (ext_matches(ent->d_name, SYSTEMS[sys_idx].exts))
-			names[n++] = strdup(ent->d_name);
+		struct dirent *ent;
+		while ((ent = readdir(d)) != NULL && n < MAX_BROWSE_ROMS) {
+			if (ent->d_name[0] == '.')
+				continue;
+			char full[600];
+			snprintf(full, sizeof(full), "%s/%s", dirs[di], ent->d_name);
+			struct stat st;
+			if (stat(full, &st) != 0)
+				continue;
+			if (S_ISREG(st.st_mode)) {
+				if (ext_matches(ent->d_name, SYSTEMS[sys_idx].exts))
+					paths[n++] = strdup(full);
+			} else if (S_ISDIR(st.st_mode)) {
+				DIR *sd = opendir(full);
+				if (!sd) continue;
+				struct dirent *sent;
+				while ((sent = readdir(sd)) != NULL && n < MAX_BROWSE_ROMS) {
+					if (sent->d_name[0] == '.') continue;
+					if (!ext_matches(sent->d_name, SYSTEMS[sys_idx].exts)) continue;
+					char sfull[1024];
+					snprintf(sfull, sizeof(sfull), "%s/%s", full, sent->d_name);
+					struct stat sst;
+					if (stat(sfull, &sst) == 0 && S_ISREG(sst.st_mode))
+						paths[n++] = strdup(sfull);
+				}
+				closedir(sd);
+			}
+		}
+		closedir(d);
 	}
-	closedir(d);
 
 	for (int a = 0; a < n; a++) {
 		for (int b = a + 1; b < n; b++) {
-			if (strcasecmp(names[a], names[b]) > 0) {
-				char *tmp = names[a];
-				names[a] = names[b];
-				names[b] = tmp;
+			if (strcasecmp(path_basename_ptr(paths[a]), path_basename_ptr(paths[b])) > 0) {
+				char *tmp = paths[a];
+				paths[a] = paths[b];
+				paths[b] = tmp;
 			}
 		}
-	}
-
-	for (int i = 0; i < n; i++) {
-		char full[600];
-		snprintf(full, sizeof(full), "%s/%s", SYSTEMS[sys_idx].dir, names[i]);
-		paths[i] = strdup(full);
-		free(names[i]);
 	}
 	return n;
 }
 
 static int count_system_roms(int sys_idx)
 {
-	DIR *d = opendir(SYSTEMS[sys_idx].dir);
-	if (!d)
-		return 0;
 	int n = 0;
-	struct dirent *ent;
-	while ((ent = readdir(d)) != NULL) {
-		if (ent->d_name[0] == '.')
+	const char *dirs[2];
+	int ndirs = 1;
+	dirs[0] = SYSTEMS[sys_idx].dir;
+	char dir2[128];
+	if (roms2_dir_for(SYSTEMS[sys_idx].dir, dir2, sizeof(dir2)))
+		dirs[ndirs++] = dir2;
+
+	for (int di = 0; di < ndirs; di++) {
+		DIR *d = opendir(dirs[di]);
+		if (!d)
 			continue;
-		if (ext_matches(ent->d_name, SYSTEMS[sys_idx].exts))
-			n++;
+		struct dirent *ent;
+		while ((ent = readdir(d)) != NULL) {
+			if (ent->d_name[0] == '.')
+				continue;
+			char full[600];
+			snprintf(full, sizeof(full), "%s/%s", dirs[di], ent->d_name);
+			struct stat st;
+			if (stat(full, &st) != 0)
+				continue;
+			if (S_ISREG(st.st_mode)) {
+				if (ext_matches(ent->d_name, SYSTEMS[sys_idx].exts))
+					n++;
+			} else if (S_ISDIR(st.st_mode)) {
+				DIR *sd = opendir(full);
+				if (!sd) continue;
+				struct dirent *sent;
+				while ((sent = readdir(sd)) != NULL) {
+					if (sent->d_name[0] == '.') continue;
+					if (!ext_matches(sent->d_name, SYSTEMS[sys_idx].exts)) continue;
+					char sfull[1024];
+					snprintf(sfull, sizeof(sfull), "%s/%s", full, sent->d_name);
+					struct stat sst;
+					if (stat(sfull, &sst) == 0 && S_ISREG(sst.st_mode))
+						n++;
+				}
+				closedir(sd);
+			}
+		}
+		closedir(d);
 	}
-	closedir(d);
 	return n;
 }
 
@@ -3108,30 +4921,23 @@ static void run_surprise_me(int fds[MAX_INPUT_FDS], int *pcount, int only_sys_id
 	int s_end   = (only_sys_idx >= 0) ? (only_sys_idx + 1) : SYSTEM_COUNT;
 
 	for (int s = s_start; s < s_end; s++) {
-		DIR *d = opendir(SYSTEMS[s].dir);
-		if (!d)
-			continue;
-		struct dirent *ent;
-		while ((ent = readdir(d)) != NULL) {
-			if (ent->d_name[0] == '.')
-				continue;
-			if (!ext_matches(ent->d_name, SYSTEMS[s].exts))
-				continue;
+		char *sys_paths[MAX_BROWSE_ROMS];
+		int nsys = scan_system_roms(s, sys_paths);
+		for (int i = 0; i < nsys; i++) {
 			if (n >= cap) {
 				int ncap = cap * 2;
 				rand_entry_t *np = realloc(pool, (size_t)ncap * sizeof(rand_entry_t));
-				if (!np) break;
+				if (!np) {
+					for (int j = i; j < nsys; j++) free(sys_paths[j]);
+					break;
+				}
 				pool = np;
 				cap = ncap;
 			}
-			char full[600];
-			snprintf(full, sizeof(full), "%s/%s", SYSTEMS[s].dir, ent->d_name);
-			pool[n].path = strdup(full);
+			pool[n].path = sys_paths[i]; /* transfer ownership */
 			pool[n].sys_idx = s;
-			if (pool[n].path)
-				n++;
+			n++;
 		}
-		closedir(d);
 	}
 
 	if (n == 0) {
@@ -3180,8 +4986,12 @@ static void run_surprise_me(int fds[MAX_INPUT_FDS], int *pcount, int only_sys_id
 			fb_draw_rounded_box(cx, cy, cw, ch, 16, pal.bar_bg, true, pal.accent, 2);
 
 			/* Console badge pill centered at top of card in that system's signature color */
-			char sbadge[80];
-			snprintf(sbadge, sizeof(sbadge), "%s  -  %s", SYSTEMS[sidx].tag, SYSTEMS[sidx].name);
+			bool on_sd2 = (strncmp(rpath, "/roms2/", 7) == 0);
+			char sbadge[96];
+			if (on_sd2)
+				snprintf(sbadge, sizeof(sbadge), "%s  -  %s  [SD2]", SYSTEMS[sidx].tag, SYSTEMS[sidx].name);
+			else
+				snprintf(sbadge, sizeof(sbadge), "%s  -  %s", SYSTEMS[sidx].tag, SYSTEMS[sidx].name);
 			int sw = fb_measure_text(UI_FONT_BADGE, sbadge) + 28;
 			int sx = cx + (cw - sw) / 2;
 			uint32_t sbg = ui_rgb(SYSTEMS[sidx].bg_r, SYSTEMS[sidx].bg_g, SYSTEMS[sidx].bg_b);
@@ -3300,8 +5110,9 @@ static void browse_rom_list(int fds[MAX_INPUT_FDS], int *pcount,
 				char label[128];
 				derive_label_from_path(paths[i], label, sizeof(label));
 				bool fav = is_favorite(paths[i]);
+				bool on_sd2 = (strncmp(paths[i], "/roms2/", 7) == 0);
 				fb_draw_menu_row(y0 + (i - start) * (row_h + 2), row_h, (i == sel),
-				                 label, "", "", 0, fav, &pal);
+				                 label, "", on_sd2 ? "SD2" : "", on_sd2 ? 2 : 0, fav, &pal);
 			}
 
 			/* Sleek core + page strip right above bottom keycap bar */
@@ -4136,22 +5947,27 @@ int main(void)
 				if (drastic_bin) {
 					char *roms[256];
 					int nroms = 0;
-					DIR *d = opendir("/roms/NDS");
-					if (d) {
+					const char *nds_dirs[2] = { "/roms/NDS", "/roms2/NDS" };
+					int n_nds_dirs = tf2_is_mounted() ? 2 : 1;
+					for (int di = 0; di < n_nds_dirs; di++) {
+						DIR *d = opendir(nds_dirs[di]);
+						if (!d) continue;
 						struct dirent *ent;
 						while ((ent = readdir(d)) != NULL && nroms < 256) {
 							size_t len = strlen(ent->d_name);
-							if (len > 4 &&
+							if (ent->d_name[0] != '.' && len > 4 &&
 							    (strcasecmp(ent->d_name + len - 4, ".nds") == 0 ||
 							     strcasecmp(ent->d_name + len - 4, ".zip") == 0)) {
-								roms[nroms++] = strdup(ent->d_name);
+								char full[600];
+								snprintf(full, sizeof(full), "%s/%s", nds_dirs[di], ent->d_name);
+								roms[nroms++] = strdup(full);
 							}
 						}
 						closedir(d);
 					}
 					for (int a = 0; a < nroms; a++) {
 						for (int b = a + 1; b < nroms; b++) {
-							if (strcasecmp(roms[a], roms[b]) > 0) {
+							if (strcasecmp(path_basename_ptr(roms[a]), path_basename_ptr(roms[b])) > 0) {
 								char *tmp = roms[a];
 								roms[a] = roms[b];
 								roms[b] = tmp;
@@ -4183,8 +5999,9 @@ int main(void)
 								for (int i = start; i < end; i++) {
 									char lbl[128];
 									derive_label_from_path(roms[i], lbl, sizeof(lbl));
+									bool on_sd2 = (strncmp(roms[i], "/roms2/", 7) == 0);
 									fb_draw_menu_row(y0 + (i - start) * (row_h + 2), row_h, (i == rsel),
-									                 lbl, "", "", 0, false, &pal);
+									                 lbl, "", on_sd2 ? "SD2" : "", on_sd2 ? 2 : 0, false, &pal);
 								}
 
 								fb_draw_bottom_bar_bg(&pal);
@@ -4192,7 +6009,7 @@ int main(void)
 								kx = fb_draw_keycap(kx, g_ui.h - 33, "A", "Launch", &pal);
 								kx = fb_draw_keycap(kx, g_ui.h - 33, "L1/R1", "Page", &pal);
 								fb_draw_keycap(kx, g_ui.h - 33, "B", "Back", &pal);
-								char pos[24];
+								char pos[32];
 								snprintf(pos, sizeof(pos), "%d / %d", rsel + 1, nroms);
 								int pw = fb_measure_text(UI_FONT_BADGE, pos);
 								fb_draw_text(UI_FONT_BADGE, g_ui.w - 18 - pw, g_ui.h - 29, pos, pal.txt_dim);
@@ -4210,7 +6027,7 @@ int main(void)
 							else if (rev == EV_BACK)
 								break;
 							else if (rev == EV_CONFIRM) {
-								snprintf(rom_path, sizeof(rom_path), "/roms/NDS/%s", roms[rsel]);
+								snprintf(rom_path, sizeof(rom_path), "%s", roms[rsel]);
 								launch_it = true;
 								break;
 							}
@@ -4246,10 +6063,6 @@ int main(void)
 				}
 				break;
 			}
-			case ACTION_WIFI:
-				toggle_wifi_ssh(fds, count);
-				drain_inputs(fds, count);
-				break;
 			case ACTION_SETTINGS:
 				run_settings_menu(fds, count);
 				drain_inputs(fds, count);

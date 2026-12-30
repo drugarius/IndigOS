@@ -274,6 +274,43 @@ static void write_str_file(const char *path, const char *val)
 	}
 }
 
+static void set_leds_state(int green_on, int status_on)
+{
+	static int cur_green = -1;
+	static int cur_status = -1;
+	if (green_on != cur_green) {
+		write_str_file("/sys/class/leds/green:power/brightness", green_on ? "1\n" : "0\n");
+		cur_green = green_on;
+	}
+	if (status_on != cur_status) {
+		write_str_file("/sys/class/leds/green:status/brightness", status_on ? "1\n" : "0\n");
+		cur_status = status_on;
+	}
+}
+
+static bool read_battery_state(int *pct_out, bool *charging_out)
+{
+	int pct = read_int_file("/sys/class/power_supply/battery/capacity", -1);
+	if (pct < 0)
+		pct = read_int_file("/sys/class/power_supply/axp20x-battery/capacity", -1);
+	if (pct < 0 || pct > 100)
+		return false;
+
+	char st[32] = "";
+	FILE *f = fopen("/sys/class/power_supply/battery/status", "r");
+	if (!f)
+		f = fopen("/sys/class/power_supply/axp20x-battery/status", "r");
+	if (f) {
+		if (!fgets(st, sizeof(st), f))
+			st[0] = '\0';
+		fclose(f);
+	}
+	bool chg = (strncmp(st, "Charging", 8) == 0 || strncmp(st, "Full", 4) == 0);
+	*pct_out = pct;
+	*charging_out = chg;
+	return true;
+}
+
 static void trigger_sleep(int pwr_fd, int ufd, int32_t last_scaled[4])
 {
 	/* Temporarily restore SIGCHLD so system() waits for rmmod to finish before freeze */
@@ -282,13 +319,13 @@ static void trigger_sleep(int pwr_fd, int ufd, int32_t last_scaled[4])
 	(void)r;
 	signal(SIGCHLD, SIG_IGN);
 
-	/* Turn off power LED while asleep, flush writes, and enter kernel s2idle */
-	write_str_file("/sys/class/leds/green:power/brightness", "0\n");
+	/* Turn off LEDs while asleep, flush writes, and enter kernel s2idle */
+	set_leds_state(0, 0);
 	sync();
 	write_str_file("/sys/power/state", "freeze\n");
 
-	/* Resumed from sleep: restore LED, re-zero analog sticks, and drain power bounce */
-	write_str_file("/sys/class/leds/green:power/brightness", "1\n");
+	/* Resumed from sleep: restore power LED, re-zero analog sticks, and drain power bounce */
+	set_leds_state(1, 0);
 	for (size_t i = 0; i < 4; i++) {
 		last_scaled[i] = 0;
 		emit_event(ufd, EV_ABS, GAMEPAD_AXES[i], 0);
@@ -469,10 +506,89 @@ int main(void)
 		nfds++;
 	}
 
+	long long last_bat_poll = 0;
+	long long last_crit_toast = 0;
+	long long last_led_toggle = 0;
+	int bat_pct = 100;
+	bool bat_chg = false;
+	bool warned_15 = false;
+	bool warned_10 = false;
+	int crit_ticks = 0;
+	bool crit_shutdown_fired = false;
+	bool led_alert_phase = false;
+
 	while (g_running) {
 		bool any_axis_active = (last_scaled[0] || last_scaled[1] || last_scaled[2] || last_scaled[3]);
 		int timeout = (g_osd_pending || pwr_held || any_axis_active) ? 50 : 200;
 		int r = poll(pfds, nfds, timeout);
+		long long loop_now = now_ms();
+
+		/* Poll battery every 5s: in-game RetroArch OSD toasts + <=3% safe auto-save shutdown */
+		if (loop_now - last_bat_poll >= 5000) {
+			last_bat_poll = loop_now;
+			int p = -1;
+			bool chg = false;
+			if (read_battery_state(&p, &chg)) {
+				bat_pct = p;
+				bat_chg = chg;
+				if (chg || p > 15) {
+					warned_15 = false;
+					warned_10 = false;
+					crit_ticks = 0;
+					last_crit_toast = 0;
+					set_leds_state(1, 0);
+				} else {
+					char msg[96];
+					if (p <= 3) {
+						crit_ticks++;
+						if (crit_ticks >= 2 && !crit_shutdown_fired) {
+							crit_shutdown_fired = true;
+							send_retroarch_osd("SHOW_MSG CRITICAL BATTERY - Saving & powering off...\n");
+							trigger_clean_poweroff();
+						}
+					} else {
+						crit_ticks = 0;
+					}
+					if (p <= 5) {
+						if (last_crit_toast == 0 || (loop_now - last_crit_toast) >= 30000) {
+							last_crit_toast = loop_now;
+							snprintf(msg, sizeof(msg),
+							         "SHOW_MSG CRITICAL BATTERY (%d%%) - Plug in NOW!\n", p);
+							send_retroarch_osd(msg);
+						}
+						warned_10 = true;
+						warned_15 = true;
+					} else if (p <= 10 && !warned_10) {
+						warned_10 = true;
+						warned_15 = true;
+						snprintf(msg, sizeof(msg),
+						         "SHOW_MSG LOW BATTERY (%d%%) - Save your game!\n", p);
+						send_retroarch_osd(msg);
+					} else if (p <= 15 && !warned_15) {
+						warned_15 = true;
+						snprintf(msg, sizeof(msg),
+						         "SHOW_MSG LOW BATTERY (%d%%) - Plug in charger soon!\n", p);
+						send_retroarch_osd(msg);
+					}
+				}
+			}
+		}
+
+		/* Hardware LED low-battery blink (works in RetroArch, DraStic, PortMaster, Launcher) */
+		if (!bat_chg && bat_pct <= 15) {
+			long long interval = (bat_pct <= 5) ? 300 : (led_alert_phase ? 450 : 1200);
+			if (loop_now - last_led_toggle >= interval) {
+				last_led_toggle = loop_now;
+				led_alert_phase = !led_alert_phase;
+				if (bat_pct <= 5) {
+					/* Urgent critical blink: pure red/status ON <-> both OFF */
+					set_leds_state(0, led_alert_phase ? 1 : 0);
+				} else {
+					/* Warning blink: brief red/status pulse alternating with green */
+					set_leds_state(led_alert_phase ? 0 : 1, led_alert_phase ? 1 : 0);
+				}
+			}
+		}
 		if (g_osd_pending && now_ms() >= g_osd_send_at) {
 			g_osd_pending = false;
 			send_retroarch_osd(g_pending_osd);

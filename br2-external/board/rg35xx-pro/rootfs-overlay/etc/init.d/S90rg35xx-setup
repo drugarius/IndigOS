@@ -1,22 +1,82 @@
 #!/bin/sh
 # Initialize ROM folders, 512MB LZ4 zram swap, ALSA audio, and boot log
 
+mount_fat_smart() {
+  dev="$1"
+  mp="$2"
+  force_fsck="$3"
+  try_exfat="$4"
+
+  if [ "$force_fsck" = "1" ]; then
+    fsck.fat -a "$dev" >/dev/null 2>&1 || true
+  fi
+
+  if mount -t vfat -o rw,umask=0000,flush "$dev" "$mp" >/dev/null 2>&1; then
+    # If kernel forced read-only due to dirty/corrupt FAT, repair and remount rw
+    if grep -q " $mp vfat ro," /proc/mounts 2>/dev/null; then
+      umount "$mp" >/dev/null 2>&1 || true
+      fsck.fat -a "$dev" >/dev/null 2>&1 || true
+      mount -t vfat -o rw,umask=0000,flush "$dev" "$mp" >/dev/null 2>&1 || return 1
+    fi
+    return 0
+  fi
+
+  if [ "$try_exfat" = "1" ]; then
+    if mount -t exfat -o rw,umask=0000 "$dev" "$mp" >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
+
+  # Fallback: if clean mount failed and we haven't run fsck yet, repair & retry once
+  if [ "$force_fsck" != "1" ]; then
+    fsck.fat -a "$dev" >/dev/null 2>&1 || true
+    if mount -t vfat -o rw,umask=0000,flush "$dev" "$mp" >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
 case "$1" in
   start)
-    # Show graphical boot splash + live progress bar on /dev/fb0 (fallback to text splash)
+    # Check clean-shutdown sentinel so clean boots skip slow fsck.fat scans
+    need_fsck=1
+    if [ -f /etc/indigos-clean ]; then
+      need_fsck=0
+      rm -f /etc/indigos-clean 2>/dev/null || true
+    fi
+
+    # Show graphical boot splash on /dev/fb0 (fallback to text splash)
     if [ -x /usr/bin/rg35xx-splash ]; then
-      /usr/bin/rg35xx-splash 15 "Checking & mounting ROMS..." >/dev/null 2>&1 || true
+      if [ "$need_fsck" = "1" ]; then
+        /usr/bin/rg35xx-splash 25 "Checking & repairing SD cards..." >/dev/null 2>&1 || true
+      else
+        /usr/bin/rg35xx-splash 35 "Mounting ROMs..." >/dev/null 2>&1 || true
+      fi
     elif [ -w /dev/tty1 ]; then
       printf '\033]P54B0082\033]PD8B5CF6\033[2J\033[H\n\n\n\n\n\n\n\n\n                     \033[1;35m+------------------------------------+\033[0m\n                     \033[1;35m|\033[0m                                    \033[1;35m|\033[0m\n                     \033[1;35m|\033[0m       \033[1;37mIndigOS  (RG35XX Pro)\033[0m        \033[1;35m|\033[0m\n                     \033[1;35m|\033[0m         \033[0;37mStarting up... :)\033[0m          \033[1;35m|\033[0m\n                     \033[1;35m|\033[0m                                    \033[1;35m|\033[0m\n                     \033[1;35m+------------------------------------+\033[0m\n' > /dev/tty1 2>/dev/null || true
     fi
 
-    # Ensure /roms is mounted (prefer TF2 mmcblk1p3, fallback to TF1 mmcblk0p3)
-    # Auto-repair dirty FAT32 first so a hard reset never locks /roms read-only
+    # Always mount TF1 (/dev/mmcblk0p3) at /roms (keeps existing 1-card & PortMaster setups untouched)
     if ! mountpoint -q /roms; then
-      for dev in /dev/mmcblk1p3 /dev/mmcblk0p3; do
-        if [ -b "$dev" ]; then
-          fsck.fat -a "$dev" >/dev/null 2>&1 || true
-          mount -t vfat -o rw,umask=0000,flush "$dev" /roms >/dev/null 2>&1 && break || true
+      if [ -b /dev/mmcblk0p3 ]; then
+        mount_fat_smart /dev/mmcblk0p3 /roms "$need_fsck" 0 || true
+      fi
+    fi
+
+    # Optional 2nd microSD card (TF2 -> /roms2): auto-mount FAT32 or exFAT without touching TF1
+    mkdir -p /roms2
+    if ! mountpoint -q /roms2; then
+      for dev2 in /dev/mmcblk1p1 /dev/mmcblk1p3 /dev/mmcblk1; do
+        if [ -b "$dev2" ]; then
+          if mount_fat_smart "$dev2" /roms2 "$need_fsck" 1; then
+            if [ ! -d /roms2/GBA ] || [ ! -d /roms2/backups ]; then
+              mkdir -p /roms2/NES /roms2/SNES /roms2/Genesis /roms2/PCE /roms2/Dreamcast \
+                       /roms2/GB /roms2/GBC /roms2/GBA /roms2/NDS /roms2/PS1 /roms2/N64 \
+                       /roms2/PSP /roms2/GameCube /roms2/backups 2>/dev/null || true
+            fi
+            break
+          fi
         fi
       done
     fi
@@ -35,12 +95,12 @@ case "$1" in
       fi
     fi
 
-    [ -x /usr/bin/rg35xx-splash ] && /usr/bin/rg35xx-splash 40 "Setting up folders & configs..." >/dev/null 2>&1 || true
-
-    mkdir -p /roms/NES /roms/SNES /roms/Genesis /roms/PCE /roms/Dreamcast \
-             /roms/GB /roms/GBC /roms/GBA /roms/NDS /roms/PS1 /roms/N64 /roms/PSP /roms/GameCube \
-             /roms/system /roms/saves /roms/states /roms/playlists /roms/config \
-             /roms/drastic /roms/saves/drastic /roms/states/drastic
+    if [ ! -d /roms/config ] || [ ! -d /roms/GBA ]; then
+      mkdir -p /roms/NES /roms/SNES /roms/Genesis /roms/PCE /roms/Dreamcast \
+               /roms/GB /roms/GBC /roms/GBA /roms/NDS /roms/PS1 /roms/N64 /roms/PSP /roms/GameCube \
+               /roms/system /roms/saves /roms/states /roms/playlists /roms/config \
+               /roms/drastic /roms/saves/drastic /roms/states/drastic
+    fi
 
     # Wire DraStic BIOS & save folders to /roms so saves survive OS updates
     if [ -d /opt/drastic ]; then
@@ -151,51 +211,57 @@ case "$1" in
       echo $(( (cur_bri * 100 + max_bri / 2) / max_bri )) > /tmp/rg35xx-bright 2>/dev/null || true
     fi
 
-    # Save kernel boot log and input/SDIO Wi-Fi IDs to /roms for easy debugging
-    dmesg > /roms/boot.log 2>&1 || true
-    {
-      for dev in /sys/bus/sdio/devices/*; do
-        [ -e "$dev" ] || continue
-        echo "=== $dev ==="
-        echo "vendor=$(cat "$dev/vendor" 2>/dev/null)"
-        echo "device=$(cat "$dev/device" 2>/dev/null)"
-        echo "modalias=$(cat "$dev/modalias" 2>/dev/null)"
-      done
-    } > /roms/wifi-chip.txt 2>&1 || true
-    {
-      for ev in /dev/input/event*; do
-        echo "=== $ev ==="
-        udevadm info -q property -n "$ev" 2>&1 || true
-      done
-    } > /roms/input.log 2>&1 || true
-    sync
+    # Run zram swap, ALSA unmute, and debug logs in background so Launcher starts IMMEDIATELY!
+    (
+      # 512 MB LZ4 zram swap to protect 1 GB RAM in N64/PSP/PortMaster
+      if [ -b /dev/zram0 ] && [ -w /sys/block/zram0/disksize ]; then
+        echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+        echo 536870912 > /sys/block/zram0/disksize
+        mkswap /dev/zram0 >/dev/null 2>&1 && swapon /dev/zram0 >/dev/null 2>&1 || true
+      fi
 
-    # Enable 512 MB LZ4 zram swap to protect 1 GB RAM in N64/PSP
-    [ -x /usr/bin/rg35xx-splash ] && /usr/bin/rg35xx-splash --bar-only 65 "Preparing system memory..." >/dev/null 2>&1 || true
-    if [ -b /dev/zram0 ] && [ -w /sys/block/zram0/disksize ]; then
-      echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
-      echo 536870912 > /sys/block/zram0/disksize
-      mkswap /dev/zram0 >/dev/null 2>&1 && swapon /dev/zram0 >/dev/null 2>&1 || true
-    fi
+      # Unmute Allwinner H616 codec speaker/headphone controls
+      amixer cset name='DAC Playback Switch' on,on >/dev/null 2>&1 || true
+      amixer cset name='DAC Playback Volume' 60 >/dev/null 2>&1 || true
+      amixer cset name='Line Out Playback Volume' "$saved_vol" >/dev/null 2>&1 || true
+      amixer cset name='Line Out Playback Switch' on,on >/dev/null 2>&1 || true
+      amixer cset name='Left Mixer DAC Playback Switch' on >/dev/null 2>&1 || true
+      amixer cset name='Right Mixer DAC Playback Switch' on >/dev/null 2>&1 || true
+      amixer cset name='Line Out Source Playback Route' 0,0 >/dev/null 2>&1 || true
+      amixer cset name='Speaker Switch' on >/dev/null 2>&1 || true
+      amixer sset 'Line Out' unmute >/dev/null 2>&1 || true
+      amixer sset 'Speaker' on >/dev/null 2>&1 || true
 
-    # Unmute Allwinner H616 codec speaker/headphone controls
-    [ -x /usr/bin/rg35xx-splash ] && /usr/bin/rg35xx-splash --bar-only 80 "Initializing audio & volume..." >/dev/null 2>&1 || true
-    amixer cset name='DAC Playback Switch' on,on >/dev/null 2>&1 || true
-    amixer cset name='DAC Playback Volume' 60 >/dev/null 2>&1 || true
-    amixer cset name='Line Out Playback Volume' "$saved_vol" >/dev/null 2>&1 || true
-    amixer cset name='Line Out Playback Switch' on,on >/dev/null 2>&1 || true
-    amixer cset name='Left Mixer DAC Playback Switch' on >/dev/null 2>&1 || true
-    amixer cset name='Right Mixer DAC Playback Switch' on >/dev/null 2>&1 || true
-    amixer cset name='Line Out Source Playback Route' 0,0 >/dev/null 2>&1 || true
-    amixer cset name='Speaker Switch' on >/dev/null 2>&1 || true
-    amixer sset 'Line Out' unmute >/dev/null 2>&1 || true
-    amixer sset 'Speaker' on >/dev/null 2>&1 || true
-    amixer contents > /roms/audio.log 2>&1 || true
+      # Save diagnostic logs asynchronously (only full udev/audio dump if /roms/debug exists)
+      dmesg > /roms/boot.log 2>&1 || true
+      if [ -f /roms/debug ]; then
+        {
+          for dev in /sys/bus/sdio/devices/*; do
+            [ -e "$dev" ] || continue
+            echo "=== $dev ==="
+            echo "vendor=$(cat "$dev/vendor" 2>/dev/null)"
+            echo "device=$(cat "$dev/device" 2>/dev/null)"
+            echo "modalias=$(cat "$dev/modalias" 2>/dev/null)"
+          done
+        } > /roms/wifi-chip.txt 2>&1 || true
+        {
+          for ev in /dev/input/event*; do
+            echo "=== $ev ==="
+            udevadm info -q property -n "$ev" 2>&1 || true
+          done
+        } > /roms/input.log 2>&1 || true
+        amixer contents > /roms/audio.log 2>&1 || true
+      fi
+    ) >/dev/null 2>&1 &
     ;;
   stop)
     amixer cset name='Speaker Switch' off >/dev/null 2>&1 || true
     amixer cset name='DAC Playback Switch' off,off >/dev/null 2>&1 || true
     swapoff /dev/zram0 >/dev/null 2>&1 || true
+    sync
+    mountpoint -q /roms2 2>/dev/null && umount /roms2 >/dev/null 2>&1 || true
+    # Mark clean shutdown so next boot skips slow fsck.fat scans
+    touch /etc/indigos-clean 2>/dev/null || true
     sync
     ;;
 esac

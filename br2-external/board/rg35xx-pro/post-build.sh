@@ -7,19 +7,22 @@ BOARD_DIR="$(dirname "$0")"
 install -D -m 0644 "${BOARD_DIR}/extlinux.conf" "${BINARIES_DIR}/extlinux.conf"
 "${HOST_DIR}/bin/mkimage" -C none -A arm -T script -d "${BOARD_DIR}/boot.cmd" "${BINARIES_DIR}/boot.scr"
 
-# Identify OS cleanly as IndigOS 2.1 (used by PortMaster device_info.txt & System Info)
+# Identify OS cleanly as IndigOS 2.2 (used by PortMaster device_info.txt & System Info)
 EDITION="Lite"
 if [ -x "${TARGET_DIR}/bin/bash" ] && [ -x "${TARGET_DIR}/usr/bin/python3" ]; then
   EDITION="PortMaster"
 fi
 cat > "${TARGET_DIR}/etc/os-release" << EOF
 NAME="IndigOS"
-VERSION="2.1 (${EDITION})"
+VERSION="2.2 (${EDITION})"
 ID=indigos
-VERSION_ID=2.1
-PRETTY_NAME="IndigOS 2.1 ${EDITION} (Anbernic RG35XX Pro)"
+VERSION_ID=2.2
+PRETTY_NAME="IndigOS 2.2 ${EDITION} (Anbernic RG35XX Pro)"
 HOME_URL="https://github.com/drugarius/IndigOS"
 EOF
+
+# Seed clean-shutdown sentinel so even first boot skips slow fsck.fat scans
+touch "${TARGET_DIR}/etc/indigos-clean"
 
 # Keep sshd OFF at boot (started on-demand via rg35xx-wifi) and allow root login + SFTP
 if [ -f "${TARGET_DIR}/etc/init.d/S50sshd" ]; then
@@ -50,7 +53,7 @@ if [ -e "${TARGET_DIR}/usr/lib/libncurses.so.6" ] && [ ! -e "${TARGET_DIR}/usr/l
   ln -sf libncurses.so.6 "${TARGET_DIR}/usr/lib/libtinfo.so.6"
 fi
 
-# Install IndigOS PortMaster hooks ONLY on PortMaster Edition (keeps Lite untouched!)
+# Install IndigOS PortMaster hooks & crackle-free OpenAL config ONLY on PortMaster Edition (keeps Lite untouched!)
 if [ "$EDITION" = "PortMaster" ] && [ -d "${BOARD_DIR}/portmaster-hooks" ]; then
   mkdir -p "${TARGET_DIR}/usr/share/indigos-portmaster"
   install -m 0644 "${BOARD_DIR}/portmaster-hooks/mod_IndigOS.txt" "${TARGET_DIR}/usr/share/indigos-portmaster/"
@@ -58,8 +61,22 @@ if [ "$EDITION" = "PortMaster" ] && [ -d "${BOARD_DIR}/portmaster-hooks" ]; then
   install -m 0644 "${BOARD_DIR}/portmaster-hooks/libgl_IndigOS.txt" "${TARGET_DIR}/usr/share/indigos-portmaster/"
   install -m 0644 "${BOARD_DIR}/portmaster-hooks/launch_hooks.txt" "${TARGET_DIR}/usr/share/indigos-portmaster/"
   install -m 0755 "${BOARD_DIR}/portmaster-hooks/Install_PortMaster.sh" "${TARGET_DIR}/usr/share/indigos-portmaster/"
+
+  # Eliminate OpenAL/ALSA buffer-underrun audio crackling in Morrowind, Stardew, and PortMaster games
+  mkdir -p "${TARGET_DIR}/etc/openal"
+  cat > "${TARGET_DIR}/etc/openal/alsoft.conf" << 'ALEOF'
+[general]
+drivers = alsa
+frequency = 44100
+sample-type = int16
+period_size = 2048
+periods = 4
+
+[alsa]
+mmap = false
+ALEOF
 else
-  rm -rf "${TARGET_DIR}/usr/share/indigos-portmaster"
+  rm -rf "${TARGET_DIR}/usr/share/indigos-portmaster" "${TARGET_DIR}/etc/openal"
 fi
 
 # Lock all built-in IndigOS libretro cores so Online Updater never overwrites

@@ -1,6 +1,7 @@
 #!/bin/sh
 # On-demand Wi-Fi + SSH/SFTP manager for IndigOS (Anbernic RG35XX Pro)
-# Reads one or more SSID / Password pairs from /roms/wifi.txt (auto-connects to whichever is in range)
+# Reads one or more SSID / Password pairs from /roms/wifi.txt (auto-connects to whichever is in range).
+# Supports "scan" (ephemeral scan that powers wlan0 right back OFF if Wi-Fi was off).
 
 WIFI_FILE="/roms/wifi.txt"
 WPA_CONF="/tmp/wpa_supplicant.conf"
@@ -9,11 +10,87 @@ get_ip() {
   ip -4 addr show wlan0 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -n 1
 }
 
+wait_wlan0() {
+  i=0
+  while [ "$i" -lt 25 ]; do
+    ip link show wlan0 >/dev/null 2>&1 && return 0
+    usleep 150000 2>/dev/null || sleep 1
+    i=$((i + 1))
+  done
+  return 1
+}
+
 case "$1" in
-  on)
+  scan)
+    WAS_ON=0
+    if pidof wpa_supplicant >/dev/null 2>&1; then
+      WAS_ON=1
+    fi
     if ! ip link show wlan0 >/dev/null 2>&1; then
       modprobe rtw88_8821cs 2>/dev/null || true
-      sleep 1
+      wait_wlan0 || true
+    fi
+    if ! ip link show wlan0 >/dev/null 2>&1; then
+      echo "ERROR: wlan0 interface not found!" >&2
+      exit 1
+    fi
+    if [ "$WAS_ON" -eq 0 ]; then
+      ip link set wlan0 up 2>/dev/null || true
+      usleep 400000 2>/dev/null || sleep 1
+    fi
+
+    RAW=$(iw dev wlan0 scan 2>/dev/null || true)
+    if [ -z "$RAW" ]; then
+      usleep 600000 2>/dev/null || sleep 1
+      RAW=$(iw dev wlan0 scan 2>/dev/null || true)
+    fi
+
+    # Immediately power radio right back OFF if Wi-Fi was OFF before scanning!
+    if [ "$WAS_ON" -eq 0 ]; then
+      ip link set wlan0 down 2>/dev/null || true
+      rmmod rtw88_8821cs 2>/dev/null || true
+    fi
+
+    # Parse unique SSIDs with strongest signal & security type: "<dBm>\t<WPA|OPEN>\t<SSID>"
+    printf '%s\n' "$RAW" | awk '
+      function flush_bss() {
+        if (ssid != "" && ssid !~ /^\\x00/) {
+          if (!(ssid in best) || sig > best[ssid]) {
+            best[ssid] = sig
+            sec_map[ssid] = sec
+          }
+        }
+      }
+      /^BSS / {
+        flush_bss()
+        ssid = ""; sig = -100; sec = "OPEN"
+        next
+      }
+      /^\tsignal: / {
+        sig = int($2)
+        next
+      }
+      /^\tSSID: / {
+        ssid = substr($0, 8)
+        next
+      }
+      /^\tRSN:/ || /^\tWPA:/ {
+        sec = "WPA"
+        next
+      }
+      END {
+        flush_bss()
+        for (s in best) {
+          printf "%d\t%s\t%s\n", best[s], sec_map[s], s
+        }
+      }
+    ' | sort -t"$(printf '\t')" -k1,1nr | head -n 30
+    ;;
+  on)
+    echo "[1/4] Powering on Wi-Fi radio..."
+    if ! ip link show wlan0 >/dev/null 2>&1; then
+      modprobe rtw88_8821cs 2>/dev/null || true
+      wait_wlan0 || true
     fi
     if ! ip link show wlan0 >/dev/null 2>&1; then
       echo "ERROR: wlan0 interface not found! Check /roms/boot.log for rtw88."
@@ -22,7 +99,7 @@ case "$1" in
 
     if [ ! -f "$WIFI_FILE" ]; then
       echo "ERROR: $WIFI_FILE not found!"
-      echo "Put your Wi-Fi Name on line 1 and Password on line 2 of /roms/wifi.txt."
+      echo "Use Scan & Add Wi-Fi Network, or add SSID/Password to /roms/wifi.txt."
       exit 1
     fi
 
@@ -39,15 +116,24 @@ case "$1" in
       else
         if [ "$CUR_SSID" != "YOUR_WIFI_NAME" ]; then
           ESC_SSID=$(printf '%s' "$CUR_SSID" | sed 's/\\/\\\\/g; s/"/\\"/g')
-          ESC_PASS=$(printf '%s' "$line" | sed 's/\\/\\\\/g; s/"/\\"/g')
-          {
-            printf 'network={\n'
-            printf '    ssid="%s"\n' "$ESC_SSID"
-            printf '    psk="%s"\n' "$ESC_PASS"
-            printf '    key_mgmt=WPA-PSK SAE\n'
-            printf '    ieee80211w=1\n'
-            printf '}\n'
-          } >> "$WPA_CONF"
+          if [ "$line" = "__OPEN__" ]; then
+            {
+              printf 'network={\n'
+              printf '    ssid="%s"\n' "$ESC_SSID"
+              printf '    key_mgmt=NONE\n'
+              printf '}\n'
+            } >> "$WPA_CONF"
+          else
+            ESC_PASS=$(printf '%s' "$line" | sed 's/\\/\\\\/g; s/"/\\"/g')
+            {
+              printf 'network={\n'
+              printf '    ssid="%s"\n' "$ESC_SSID"
+              printf '    psk="%s"\n' "$ESC_PASS"
+              printf '    key_mgmt=WPA-PSK SAE\n'
+              printf '    ieee80211w=1\n'
+              printf '}\n'
+            } >> "$WPA_CONF"
+          fi
           COUNT=$((COUNT + 1))
         fi
         CUR_SSID=""
@@ -56,32 +142,48 @@ case "$1" in
     rm -f "$TMP_LINES"
 
     if [ "$COUNT" -eq 0 ]; then
-      echo "Please edit /roms/wifi.txt on your PC first:"
-      echo "  Line 1: Your Wi-Fi Network Name (SSID)"
-      echo "  Line 2: Your Wi-Fi Password"
-      echo "  (You can add more SSID/Password pairs underneath!)"
+      echo "No saved Wi-Fi networks yet!"
+      echo "Use 'Scan & Add Wi-Fi Network' or 'Enter Network Manually' to add one."
       exit 1
     fi
 
-    echo "Bringing up wlan0 (scanning $COUNT saved network(s))..."
+    echo "[2/4] Joining saved Wi-Fi ($COUNT network(s))..."
     killall wpa_supplicant udhcpc sshd 2>/dev/null || true
     ip link set wlan0 up
-
     wpa_supplicant -B -i wlan0 -c "$WPA_CONF" >/tmp/wifi.log 2>&1
-    sleep 3
-    echo "Requesting IP address via DHCP..."
-    udhcpc -i wlan0 -n -q -t 12 >/tmp/dhcp.log 2>&1 || true
+
+    # Poll fast (every 0.2s up to 10s) until associated instead of fixed sleep
+    LINKED_SSID=""
+    i=0
+    while [ "$i" -lt 50 ]; do
+      LINK_OUT=$(iw dev wlan0 link 2>/dev/null || true)
+      if printf '%s\n' "$LINK_OUT" | grep -q "^Connected to "; then
+        LINKED_SSID=$(printf '%s\n' "$LINK_OUT" | awk -F'SSID: ' '/SSID: / {print $2; exit}')
+        break
+      fi
+      usleep 200000 2>/dev/null || sleep 1
+      i=$((i + 1))
+    done
+
+    if [ -n "$LINKED_SSID" ]; then
+      echo "[3/4] Linked to '$LINKED_SSID'! Getting IP (DHCP)..."
+    else
+      echo "[3/4] Requesting IP address via DHCP..."
+    fi
+    udhcpc -i wlan0 -n -q -t 6 -T 2 >/tmp/dhcp.log 2>&1 || true
 
     IP=$(get_ip)
     if [ -z "$IP" ]; then
-      echo "Could not get an IP address. Check SSID/password in /roms/wifi.txt."
+      echo "Could not get an IP address. Check SSID/password or signal."
       echo "(Debug logs saved to /roms/wifi.log)"
       cp /tmp/wifi.log /roms/wifi.log 2>/dev/null || true
+      killall wpa_supplicant udhcpc 2>/dev/null || true
+      ip link set wlan0 down 2>/dev/null || true
+      rmmod rtw88_8821cs 2>/dev/null || true
       exit 1
     fi
 
-    # Persist SSH host keys on /roms/config/ssh/ across rootfs updates.
-    # Copy onto ext4 (/etc/ssh) with strict 0600 perms since FAT32 doesn't enforce Unix modes.
+    echo "[4/4] Starting SSH/SFTP server..."
     mkdir -p /var/empty /etc/ssh /roms/config/ssh
     if [ ! -f /etc/ssh/ssh_host_ed25519_key ]; then
       if [ -f /roms/config/ssh/ssh_host_ed25519_key ]; then
@@ -124,7 +226,7 @@ case "$1" in
     fi
     ;;
   *)
-    echo "Usage: $0 {on|off|status}"
+    echo "Usage: $0 {on|off|status|scan}"
     exit 1
     ;;
 esac

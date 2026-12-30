@@ -753,8 +753,10 @@ static void fb_draw_battery(int x, int y, int pct, bool charging, const ui_palet
 {
 	if (pct < 0) pct = 0;
 	if (pct > 100) pct = 100;
-	fb_draw_rounded_box(x, y, 30, 16, 3, 0, false, pal->txt, 2);
-	fb_fill_rect(x + 30, y + 4, 3, 8, pal->txt);
+	bool low = (!charging && pct <= 15);
+	uint32_t bcol = low ? pal->red : pal->txt;
+	fb_draw_rounded_box(x, y, 30, 16, 3, 0, false, bcol, 2);
+	fb_fill_rect(x + 30, y + 4, 3, 8, bcol);
 	int fill_w = (24 * pct + 50) / 100;
 	if (fill_w < 2 && pct > 0) fill_w = 2;
 	uint32_t fcol = charging ? pal->gold : (pct > 30 ? pal->green : (pct > 15 ? pal->gold : pal->red));
@@ -799,14 +801,23 @@ static void fb_draw_top_bar(const char *title, const char *subtitle,
 	int rx = g_ui.w - 48;
 	fb_draw_battery(rx, 19, bat_pct >= 0 ? bat_pct : 0, charging, pal);
 
-	char bat_str[16];
-	if (bat_pct >= 0)
+	char bat_str[24];
+	bool bat_low = (!charging && bat_pct >= 0 && bat_pct <= 15);
+	if (bat_low)
+		snprintf(bat_str, sizeof(bat_str), "LOW %d%%", bat_pct);
+	else if (bat_pct >= 0)
 		snprintf(bat_str, sizeof(bat_str), "%d%%", bat_pct);
 	else
 		snprintf(bat_str, sizeof(bat_str), "--%%");
 	int bw = fb_measure_text(UI_FONT_BADGE, bat_str);
-	rx -= (bw + 10);
-	fb_draw_text(UI_FONT_BADGE, rx, 19, bat_str, pal->txt);
+	if (bat_low) {
+		rx -= (bw + 20);
+		fb_draw_rounded_box(rx - 6, 15, bw + 14, 24, 10, pal->red, true, 0, 0);
+		fb_draw_text(UI_FONT_BADGE, rx + 1, 19, bat_str, pal->txt);
+	} else {
+		rx -= (bw + 10);
+		fb_draw_text(UI_FONT_BADGE, rx, 19, bat_str, pal->txt);
+	}
 
 	time_t now = time(NULL);
 	struct tm tmv;
