@@ -197,4 +197,6 @@ IndigOS started as a personal learning project to figure out how Linux handheld 
 
 **Credits:** Huge thanks to ROCKNIX, PortMaster, Linux, U-Boot, ARM Trusted Firmware, Buildroot, Mesa Panfrost, stb_image & stb_truetype, and RetroArch / libretro.
 
+**License:** IndigOS's custom C utilities (`rg35xx-launcher`, `rg35xx-pad`, `rg35xx-splash`), scripts, and build configurations are licensed under the **[MIT License](LICENSE)** (`Copyright (c) 2026 drugarius`). Upstream Linux, U-Boot, RetroArch, and third-party patches remain under their respective open-source licenses.
+
 **Legal Disclaimer & No Warranty:** IndigOS, its source tree, and any release images are provided "AS IS" without warranty of any kind. Flashing or running custom firmware (including custom boot splashes, PortMaster ports, or extra downloaded cores) is done at your own risk — always back up your SD card and saves first. No game ROMs, console BIOS/firmware files, commercial PC game files, proprietary stock OS files, or closed-source binaries are included. Piracy is not supported; users are responsible for supplying legally owned software. Not affiliated with or endorsed by Anbernic, Allwinner, Nintendo, Sony, or any other trademark holder.
